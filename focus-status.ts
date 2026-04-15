@@ -35,6 +35,14 @@ export default function (pi: ExtensionAPI) {
 		return terminalFocused && editorFocused;
 	}
 
+	function emitFocusStatus() {
+		pi.events.emit("focus-status:changed", {
+			active: getActive(),
+			terminalFocused,
+			editorFocused,
+		});
+	}
+
 	function renderStatus(ctx: UIContext) {
 		if (!displayEnabled) {
 			ctx.ui.setStatus("focus-status", undefined);
@@ -86,11 +94,13 @@ export default function (pi: ExtensionAPI) {
 		removeInputListener = tui.addInputListener((data) => {
 			if (data === "\x1b[I") {
 				terminalFocused = true;
+				emitFocusStatus();
 				if (currentCtx) renderStatus(currentCtx);
 				return { consume: true };
 			}
 			if (data === "\x1b[O") {
 				terminalFocused = false;
+				emitFocusStatus();
 				if (currentCtx) renderStatus(currentCtx);
 				return { consume: true };
 			}
@@ -107,6 +117,7 @@ export default function (pi: ExtensionAPI) {
 			currentTui = tui;
 			editor = new CustomEditor(tui, theme, keybindings);
 			editorFocused = editor.focused;
+			emitFocusStatus();
 			startTracking(tui);
 			if (currentCtx) renderStatus(currentCtx);
 			return editor;
@@ -117,10 +128,12 @@ export default function (pi: ExtensionAPI) {
 			const next = editor?.focused ?? false;
 			if (next !== editorFocused) {
 				editorFocused = next;
+				emitFocusStatus();
 				if (currentCtx) renderStatus(currentCtx);
 			}
 		}, 100);
 
+		emitFocusStatus();
 		renderStatus(currentCtx);
 	});
 
@@ -175,6 +188,11 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("session_shutdown", async (_event, ctx) => {
+		pi.events.emit("focus-status:changed", {
+			active: false,
+			terminalFocused: false,
+			editorFocused: false,
+		});
 		if (pollId) clearInterval(pollId);
 		pollId = undefined;
 

@@ -1,5 +1,7 @@
 import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
 
+let isFocused = true;
+
 async function playSound(pi: ExtensionAPI) {
 	await pi.exec("afplay", ["/System/Library/Sounds/Glass.aiff"]);
 }
@@ -15,7 +17,14 @@ async function sendNotification(pi: ExtensionAPI, title: string, body: string) {
 }
 
 export default function (pi: ExtensionAPI) {
+	pi.events.on("focus-status:changed", (status) => {
+		if (status && typeof status === "object" && "active" in status) {
+			isFocused = Boolean((status as { active?: unknown }).active);
+		}
+	});
+
 	pi.on("agent_end", async () => {
+		if (isFocused) return;
 		await sendNotification(pi, "Pi", "Model finished its work");
 	});
 }

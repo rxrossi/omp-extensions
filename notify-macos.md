@@ -5,11 +5,12 @@ A tiny Pi extension that sends native macOS notifications on demand.
 ## What
 
 It uses `osascript` to send a Notification Center notification on macOS.
-Optionally, it can also play the system `Glass` sound.
+It can also optionally play the system `Glass` sound.
 
 ## Why
 
 So you can trigger native desktop notifications from Pi without installing extra tools.
+This extension is for manual notifications only.
 
 ## Slash commands
 
@@ -28,3 +29,8 @@ Parameters:
 - `title` — notification title
 - `body` — notification body
 - `sound` — optional boolean; when true, also plays a sound
+
+## Notes
+
+If you want automatic notifications when Pi finishes, use `notify-on-agent-end.ts`.
+That extension is separate so manual notifications and automatic completion notifications can be configured independently.
