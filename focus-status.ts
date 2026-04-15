@@ -1,3 +1,5 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { CustomEditor, type ExtensionAPI } from "@mariozechner/pi-coding-agent";
 import { Type } from "@sinclair/typebox";
 
@@ -11,6 +13,8 @@ type UIContext = {
 	};
 };
 
+const execFileAsync = promisify(execFile);
+
 export default function (pi: ExtensionAPI) {
 	let removeInputListener: (() => void) | undefined;
 	let pollId: ReturnType<typeof setInterval> | undefined;
@@ -22,6 +26,7 @@ export default function (pi: ExtensionAPI) {
 		  }
 		| undefined;
 	let displayEnabled = false;
+	let tmuxWarningShown = false;
 
 	let terminalFocused = true;
 	let editorFocused = false;
@@ -42,6 +47,23 @@ export default function (pi: ExtensionAPI) {
 				? ctx.ui.theme.fg("success", "● pi editor focused")
 				: ctx.ui.theme.fg("dim", "○ focus elsewhere"),
 		);
+	}
+
+	async function warnIfTmuxFocusEventsDisabled(ctx: UIContext) {
+		if (tmuxWarningShown || !process.env.TMUX) return;
+
+		try {
+			const { stdout } = await execFileAsync("tmux", ["show-options", "-gv", "focus-events"]);
+			if (stdout.trim().toLowerCase() !== "on") {
+				tmuxWarningShown = true;
+				ctx.ui.notify(
+					"Running inside tmux, but tmux focus-events is off. Enable it with: tmux set -g focus-events on",
+					"warning",
+				);
+			}
+		} catch {
+			// Ignore tmux query failures; focus tracking may still work outside tmux.
+		}
 	}
 
 	function stopTracking() {
@@ -79,6 +101,7 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_start", async (_event, ctx) => {
 		if (!ctx.hasUI) return;
 		currentCtx = ctx as UIContext;
+		await warnIfTmuxFocusEventsDisabled(currentCtx);
 
 		ctx.ui.setEditorComponent((tui, theme, keybindings) => {
 			currentTui = tui;
@@ -159,6 +182,7 @@ export default function (pi: ExtensionAPI) {
 
 		editor = undefined;
 		editorFocused = false;
+		tmuxWarningShown = false;
 		currentCtx = undefined;
 		currentTui = undefined;
 
