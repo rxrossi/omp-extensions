@@ -1,6 +1,6 @@
 # Subagents Extension Implementation Plan
 
-Status: proposed
+Status: in progress
 Related spec: `~/.pi/agent/extensions/subagents/spec.md`
 
 ## Goals of this plan
@@ -110,6 +110,10 @@ Expect:
 - Is the summary format readable?
 - Is config precedence behaving as expected?
 
+### Status
+- Implemented
+- QA passed
+
 ---
 
 ## Chunk 2 — Basic slash-command execution
@@ -190,6 +194,9 @@ Expect:
 - Is stop-after-command correct?
 - Is abort behavior reliable?
 - Are results useful enough even before custom rendering?
+
+### Status
+- Pending
 
 ---
 
@@ -273,6 +280,9 @@ Expect:
 - Is expanded view worth the complexity?
 - Is `filesChanged` extraction accurate enough?
 
+### Status
+- Pending
+
 ---
 
 ## Chunk 4 — Child environment control: `disabledExtensions` + no nesting
@@ -342,6 +352,9 @@ Expect:
 - Is `disabledExtensions` matching intuitive?
 - Is the nested-subagent error clear?
 - Do you want more debug visibility into which extensions were filtered?
+
+### Status
+- Pending
 
 ---
 
@@ -424,6 +437,9 @@ Expect:
 - Is the parent's continuation helpful?
 - Should tool results be shorter or richer?
 
+### Status
+- Pending
+
 ---
 
 ## Chunk 6 — `/subagents:init` + polish
@@ -491,6 +507,9 @@ Expect:
 - Are model choices understandable?
 - Are disabled extension preselects correct?
 - Is the success message sufficient?
+
+### Status
+- Pending
 
 ---
 
