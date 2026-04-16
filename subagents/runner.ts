@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { ExtensionContext } from "@mariozechner/pi-coding-agent";
 import type { ProfileConfig, ProfileName, ThinkingLevel } from "./config";
+import { buildChildExtensionArgs, buildSubagentChildEnvironment } from "./child-env";
 import { buildSubagentSystemPrompt } from "./prompt";
 import { extractSubagentText, formatActionLine, parseSubagentFinalOutput, summarizeArgs } from "./parse";
 import type { ParsedSubagentOutput, SubagentProgressSnapshot } from "./types";
@@ -88,6 +89,7 @@ async function spawnSubagentProcess(
 	cwd: string,
 	signal: AbortSignal | undefined,
 	onEvent: (event: any) => void,
+	env: NodeJS.ProcessEnv,
 ) {
 	return await new Promise<{ stdout: string; stderr: string; code: number; killed: boolean }>((resolve, reject) => {
 		const invocation = getPiInvocation(args);
@@ -95,6 +97,7 @@ async function spawnSubagentProcess(
 			cwd,
 			stdio: ["ignore", "pipe", "pipe"],
 			shell: false,
+			env,
 		});
 
 		let stdout = "";
@@ -172,6 +175,7 @@ export async function runSubagent(
 	profileName: ProfileName,
 	profile: ProfileConfig,
 	task: string,
+	disabledExtensions: string[],
 	onProgress?: (snapshot: SubagentProgressSnapshot) => void,
 ): Promise<SubagentRunResult> {
 	const { provider, modelId } = parseModelSpec(profile.model);
@@ -195,6 +199,7 @@ export async function runSubagent(
 
 	const result = await spawnSubagentProcess(
 		[
+			...buildChildExtensionArgs(ctx.cwd, disabledExtensions),
 			"--mode",
 			"json",
 			"-p",
@@ -286,6 +291,7 @@ export async function runSubagent(
 				}
 			}
 		},
+		buildSubagentChildEnvironment(),
 	);
 
 	const aborted = result.killed || ctx.signal?.aborted || false;

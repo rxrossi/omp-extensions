@@ -2,6 +2,7 @@ import { StringEnum, Type } from "@mariozechner/pi-ai";
 import { defineTool, type AgentToolResult, type AgentToolUpdateCallback, type ExtensionAPI, type ExtensionContext } from "@mariozechner/pi-coding-agent";
 import type { Static } from "@sinclair/typebox";
 import { loadSubagentsConfig, type ProfileName } from "./config";
+import { isSubagentChildProcess } from "./child-env";
 import { parseSubagentFinalOutput } from "./parse";
 import { attachSubagentToolRenderer } from "./render";
 import { runSubagent } from "./runner";
@@ -17,6 +18,9 @@ const SubagentParams = Type.Object({
 });
 
 type SubagentParamsType = Static<typeof SubagentParams>;
+
+const NESTED_SUBAGENT_ERROR =
+	"Nested subagent invocation is not allowed in v1. This process is already running as a child subagent, so the subagent tool cannot be used here.";
 
 function buildDetails(
 	ctx: ExtensionContext,
@@ -93,6 +97,27 @@ export async function executeSubagentToolCall(
 	onUpdate: AgentToolUpdateCallback<SubagentToolDetails> | undefined,
 	ctx: ExtensionContext,
 ): Promise<AgentToolResult<SubagentToolDetails>> {
+	if (isSubagentChildProcess()) {
+		return {
+			content: [{ type: "text", text: NESTED_SUBAGENT_ERROR }],
+			details: {
+				profile: params.profile,
+				model: "n/a",
+				thinking: "off",
+				cwd: ctx.cwd,
+				task: params.task,
+				status: "failed",
+				filesChanged: [],
+				lastActions: [NESTED_SUBAGENT_ERROR],
+				actions: [NESTED_SUBAGENT_ERROR],
+				preview: NESTED_SUBAGENT_ERROR,
+				error: NESTED_SUBAGENT_ERROR,
+				structured: false,
+			},
+			isError: true,
+		};
+	}
+
 	const config = loadSubagentsConfig(ctx.cwd);
 	const profile = config.profiles[params.profile as ProfileName];
 	let lastSnapshot: SubagentProgressSnapshot = {
@@ -108,7 +133,7 @@ export async function executeSubagentToolCall(
 
 	try {
 		emit(lastSnapshot);
-		const result = await runSubagent(ctx, params.profile, profile, params.task, emit);
+		const result = await runSubagent(ctx, params.profile, profile, params.task, config.disabledExtensions, emit);
 		return {
 			content: [{ type: "text", text: result.parsed.content }],
 			details: {

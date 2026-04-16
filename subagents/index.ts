@@ -1,5 +1,7 @@
 import type { ExtensionAPI, ExtensionCommandContext } from "@mariozechner/pi-coding-agent";
 import { formatSubagentsConfig, loadSubagentsConfig } from "./config";
+import { registerSubagentCommands } from "./commands";
+import { registerSubagentInitCommand } from "./init";
 import { registerSubagentTool } from "./tool";
 
 function report(
@@ -14,6 +16,8 @@ function report(
 
 export default function (pi: ExtensionAPI) {
 	registerSubagentTool(pi);
+	registerSubagentCommands(pi);
+	registerSubagentInitCommand(pi);
 
 	pi.registerCommand("subagents:show", {
 		description: "Show the resolved subagents config",
