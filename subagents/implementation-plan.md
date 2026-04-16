@@ -196,7 +196,8 @@ Expect:
 - Are results useful enough even before custom rendering?
 
 ### Status
-- Pending
+- Implemented
+- QA passed, except live parent-side running indication deferred to Chunk 3
 
 ---
 
@@ -244,7 +245,7 @@ Run:
 ```
 
 Expect:
-- visible running status
+- visible running status in the parent UI while the subagent is active
 - several recent actions update while child runs
 
 #### QA 2: expanded view
