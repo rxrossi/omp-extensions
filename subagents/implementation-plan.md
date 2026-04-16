@@ -1,6 +1,7 @@
 # Subagents Extension Implementation Plan
 
 Status: updated in progress
+Current implementation status: Chunks 1, 2, 4, and 5 are implemented. Chunk 3 is still pending / partially disabled.
 Related spec: `~/.pi/agent/extensions/subagents/spec.md`
 
 ## Goals of this plan
@@ -236,40 +237,30 @@ Expect:
 - Is the parent using the tool too eagerly or about right?
 
 ### Status
-- Pending
+- Implemented
+- QA passed
 - Supersedes the earlier slash-command-first / custom-message-row approach
+- Chunk 2 is stable
 
 ---
 
 ## Chunk 3 — Slash-command wrappers on the same tool path
 
 ### Scope
-Implement `/s:l`, `/s:s`, `/s:d` as thin wrappers over the same core path as `subagent(profile, task)`.
+The slash-command transport is currently broken and has been disabled.
 
 ### Deliverables
-- Register slash commands:
-  - `/s:l <prompt>` -> `light`
-  - `/s:s <prompt>` -> `standard`
-  - `/s:d <prompt>` -> `deep`
-- Each slash command must use the same core execution path as the `subagent` tool
-- User-visible behavior should reuse the same native tool row UX rather than creating a separate custom-message row
-- Slash-command behavior:
-  - run immediately
-  - use Pi's normal working indicator while active
-  - support normal abort of the active run
-  - allow later messages to queue behind the run through Pi's normal queueing semantics
-  - stop after completion
-  - do not add extra parent commentary after the subagent completes
-- Exact implementation mechanism is flexible, but the UX contract is strict:
-  - one shared core path
-  - one visible native tool row for the run
-  - no duplicate slash-only rendering path
+- `/s:l`, `/s:s`, `/s:d` must not inject hidden/custom messages
+- `/s:l`, `/s:s`, `/s:d` must not trigger agent turns
+- `/s:l`, `/s:s`, `/s:d` should immediately tell the user the commands are temporarily unavailable and to use the subagent tool directly
+- remove the broken transport-only hook/code paths
+- keep the chunk 2 `subagent(profile, task)` tool intact
 
 ### Acceptance criteria
-- `/s:l`, `/s:s`, `/s:d` execute in the correct `cwd`
-- Slash-command runs use the same rendering/progress path as `subagent(profile, task)`
-- No extra parent-agent commentary is added after completion
-- Abort and queue behavior feel native
+- Slash commands are safe no-ops from a transport perspective
+- No hidden transport messages are created
+- No blank/leaky turns are produced
+- Tool usage remains available via `subagent(profile, task)`
 
 ### Manual QA
 
@@ -324,7 +315,9 @@ Expect:
 - Does the command feel immediate enough?
 
 ### Status
-- Pending
+- In progress
+- Under investigation
+- Broken transport disabled for now
 
 ---
 
@@ -400,7 +393,9 @@ Expect:
 - Do you want more debug visibility into which extensions were filtered?
 
 ### Status
-- Pending
+- Implemented
+- QA passed
+- Child environment filtering and the runtime nesting guard are wired into the shared core path
 
 ---
 
@@ -471,7 +466,9 @@ Expect:
 - Is the success message sufficient?
 
 ### Status
-- Pending
+- Implemented
+- QA passed
+- `/subagents:init` now creates valid project or global configs interactively
 
 ---
 

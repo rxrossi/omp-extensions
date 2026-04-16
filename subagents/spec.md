@@ -3,6 +3,7 @@
 Status: draft v1
 Location: `~/.pi/agent/extensions/subagents/`
 Scope: global pi extension
+Implementation note: `subagent(profile, task)`, `/subagents:show`, child env filtering / no nesting, and `/subagents:init` are implemented. Slash-command wrappers `/s:l`, `/s:s`, `/s:d` are still temporarily unavailable while chunk 3 is being fixed.
 
 ## 1. Goal
 
