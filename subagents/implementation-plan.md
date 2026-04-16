@@ -1,29 +1,49 @@
 # Subagents Extension Implementation Plan
 
-Status: in progress
+Status: updated in progress
 Related spec: `~/.pi/agent/extensions/subagents/spec.md`
 
 ## Goals of this plan
 
 - Implement v1 in small, user-verifiable chunks
 - Keep each chunk manually testable before building on top of it
-- Make it easy for the user to provide precise feedback after every milestone
+- Keep `/s:l`, `/s:s`, `/s:d` and `subagent(profile, task)` on one shared core path
+- Prefer Pi's native tool execution UX over a custom persisted-message stack when native behavior is sufficient
+
+## Plan update
+
+The earlier plan assumed a custom persisted message type for live subagent rows.
+
+That is now superseded by a simpler direction:
+- make `subagent(profile, task)` the core execution path
+- use Pi's native tool execution row/block as the persisted live-updating UI when possible
+- make `/s:l`, `/s:s`, `/s:d` thin wrappers over that same tool-centric path
+- avoid building a parallel custom-message rendering/persistence system unless Pi's native tool UX proves insufficient
+
+This should better match Pi's existing UX:
+- persisted tool rows in history
+- compact collapsed view
+- normal expand behavior
+- normal working indicator
+- normal abort behavior
+- normal queue semantics
 
 ## Development strategy
 
 Build order:
 
 1. Config resolution and validation
-2. Manual slash-command execution
-3. Live progress + custom rendering + structured result parsing
+2. Core child execution + native `subagent` tool
+3. Slash-command wrappers on the same tool path
 4. Child environment control (`disabledExtensions`, no nesting)
-5. LLM-callable tool
-6. Interactive config initialization
+5. Interactive config initialization
 
 Rationale:
 - Validate the config contract before subprocess work
-- Validate subprocess execution before UI polish
-- Validate environment/safety before autonomous model-triggered delegation
+- Make the real core path the tool, not a slash-command-only path
+- Reuse Pi's native tool-row UX instead of inventing a separate rendering stack
+- Add slash wrappers only after the tool path is stable
+- Validate environment/safety before trusting delegation heavily
 - Generate config only after runtime behavior is stable
 
 ## Proposed file layout
@@ -35,9 +55,9 @@ Rationale:
 ├── config.ts                 # config discovery, parsing, validation
 ├── runner.ts                 # child pi subprocess execution
 ├── parse.ts                  # structured output parsing
-├── render.ts                 # custom renderer
+├── render.ts                 # native tool row rendering helpers
 ├── commands.ts               # slash/admin commands
-├── tool.ts                   # LLM-callable tool
+├── tool.ts                   # core subagent tool
 ├── init.ts                   # /subagents:init flow
 ├── prompt.ts                 # child appended system prompt + parent guidance
 ├── spec.md
@@ -116,34 +136,140 @@ Expect:
 
 ---
 
-## Chunk 2 — Basic slash-command execution
+## Chunk 2 — Core child execution + native `subagent` tool
 
 ### Scope
-Implement `/s:l`, `/s:s`, `/s:d` with a child `pi` subprocess and final-result persistence.
+Implement `subagent(profile, task)` as the core execution path, backed by a child `pi` subprocess and Pi's native tool execution row.
 
 ### Deliverables
-- Register slash commands:
-  - `/s:l <prompt>` -> `light`
-  - `/s:s <prompt>` -> `standard`
-  - `/s:d <prompt>` -> `deep`
+- Register tool:
+
+```ts
+subagent({
+  profile: "light" | "standard" | "deep",
+  task: string
+})
+```
+
 - Child `pi` subprocess execution with:
   - exact current `cwd`
   - selected profile's configured model
   - selected profile's configured thinking level
   - stateless/fresh run
   - appended child system prompt
-- Persist final result in parent session
-- Slash-command behavior:
-  - run immediately
-  - stop after completion
-  - no follow-up parent turn
-- Abort propagation from parent to child
+- Tool guidance for the parent agent:
+  - use sparingly
+  - `light/standard/deep` effort heuristic
+- Native tool-row behavior:
+  - Pi's normal persisted tool execution block is the visible row in history
+  - live progress updates come through normal tool update semantics
+  - use `renderCall` / `renderResult` for compact and expanded views
+  - no parallel custom-message row for the same run
+- Structured parsing of child final output:
+  - success: `Summary`, `Files Changed`, optional `Notes`
+  - failure: `Error`, `Last Actions`, optional `Notes`
+  - best-effort fallback when child output is unstructured
+- Tool result shape should carry structured data useful to:
+  - the parent agent continuation
+  - the tool row renderer
 
 ### Acceptance criteria
-- Slash command runs in the correct `cwd`
+- Parent agent can call `subagent(profile, task)` successfully
+- Tool runs in the correct `cwd`
 - Child respects profile model/thinking
-- Result is persisted in parent session
+- A normal Pi tool row appears and live-updates while the child runs
+- Collapsed and expanded views are readable
+- Parent continues normally after tool completion
 - Abort kills the child process
+
+### Manual QA
+
+#### QA 1: explicit delegation request
+Ask the parent agent:
+
+```text
+Use a light subagent to inspect this repo and then tell me what it found.
+```
+
+Expect:
+- tool is called
+- child runs
+- native tool row appears in history
+- parent continues and summarizes the result
+
+#### QA 2: direct write access
+Ask:
+
+```text
+Use a standard subagent to create TOOL_SUBAGENT_SMOKE_TEST.md and then tell me what changed.
+```
+
+Expect:
+- child creates the file in the repo
+- tool row settles with sensible result
+- parent response includes changed-file info
+
+#### QA 3: expanded view
+Expand the subagent tool row after completion.
+
+Expect:
+- task is visible
+- action trace is meaningful
+- final markdown output is readable
+- `filesChanged` is sensible when the child reports it
+
+#### QA 4: abort + failure rendering
+1. Ask for a longer-running delegated task
+2. Abort while the tool is active
+3. Temporarily break one model config and try again
+
+Expect:
+- abort stops the child process
+- the tool row settles clearly as aborted
+- broken-model case fails clearly
+- error rendering is understandable
+
+### Feedback requested
+- Does the native tool row feel like the right UX?
+- Is collapsed view too noisy or too sparse?
+- Is expanded view useful enough?
+- Is the parent using the tool too eagerly or about right?
+
+### Status
+- Pending
+- Supersedes the earlier slash-command-first / custom-message-row approach
+
+---
+
+## Chunk 3 — Slash-command wrappers on the same tool path
+
+### Scope
+Implement `/s:l`, `/s:s`, `/s:d` as thin wrappers over the same core path as `subagent(profile, task)`.
+
+### Deliverables
+- Register slash commands:
+  - `/s:l <prompt>` -> `light`
+  - `/s:s <prompt>` -> `standard`
+  - `/s:d <prompt>` -> `deep`
+- Each slash command must use the same core execution path as the `subagent` tool
+- User-visible behavior should reuse the same native tool row UX rather than creating a separate custom-message row
+- Slash-command behavior:
+  - run immediately
+  - use Pi's normal working indicator while active
+  - support normal abort of the active run
+  - allow later messages to queue behind the run through Pi's normal queueing semantics
+  - stop after completion
+  - do not add extra parent commentary after the subagent completes
+- Exact implementation mechanism is flexible, but the UX contract is strict:
+  - one shared core path
+  - one visible native tool row for the run
+  - no duplicate slash-only rendering path
+
+### Acceptance criteria
+- `/s:l`, `/s:s`, `/s:d` execute in the correct `cwd`
+- Slash-command runs use the same rendering/progress path as `subagent(profile, task)`
+- No extra parent-agent commentary is added after completion
+- Abort and queue behavior feel native
 
 ### Manual QA
 
@@ -155,20 +281,21 @@ Run:
 ```
 
 Expect:
-- result appears in parent session
+- a native subagent tool row appears
 - child reports the correct cwd
-- no follow-up parent turn happens
+- no extra parent commentary happens afterward
 
 #### QA 2: direct write access
-In a throwaway repo, run:
+Run:
 
 ```text
-/s:s create SUBAGENT_SMOKE_TEST.md with one short line proving you ran
+/s:s create SUBAGENT_SLASH_SMOKE_TEST.md with one short line proving you ran
 ```
 
 Expect:
 - file is created in the repo
-- result mentions the changed file
+- tool row/result mentions the changed file
+- no duplicate extra row is created
 
 #### QA 3: deeper profile
 Run:
@@ -179,107 +306,22 @@ Run:
 
 Expect:
 - `deep` profile is used
-- result is persisted in the session
+- result is shown through the same tool-style path as the direct `subagent` tool
 
-#### QA 4: abort
-Run a longer task, then abort it.
+#### QA 4: abort + queue semantics
+1. Run a longer `/s:l ...` task
+2. While it is active, send another message
+3. Abort the subagent run
 
 Expect:
-- child process stops
-- result clearly indicates failure/abort
-- no orphan subagent keeps running
+- the later message queues normally
+- abort stops the active child process
+- the queued message remains queued unless normal Pi behavior clears it
 
 ### Feedback requested
-- Does slash-command behavior feel right?
-- Is stop-after-command correct?
-- Is abort behavior reliable?
-- Are results useful enough even before custom rendering?
-
-### Status
-- Implemented
-- QA passed, except live parent-side running indication deferred to Chunk 3
-
----
-
-## Chunk 3 — Live progress + custom renderer + structured parsing
-
-### Scope
-Upgrade from raw execution to a good interactive UX with structured details.
-
-### Deliverables
-- Custom message type for subagent results
-- Custom renderer for persisted subagent messages
-- Live progress updates while child is running
-- Collapsed view shows:
-  - status
-  - last several actions
-- Expanded view shows:
-  - delegated task
-  - fuller action trace
-  - final markdown output
-- Structured parsing of child final output:
-  - success: `Summary`, `Files Changed`, optional `Notes`
-  - failure: `Error`, `Last Actions`, optional `Notes`
-- Best-effort fallback when child output is unstructured
-- Store structured metadata in message `details`:
-  - `profile`
-  - `model`
-  - `thinking`
-  - `cwd`
-  - `status`
-  - `filesChanged`
-
-### Acceptance criteria
-- Running subagents visibly update in place
-- Collapsed view is readable
-- Expanded view is meaningfully richer
-- `filesChanged` extraction works for normal child outputs
-
-### Manual QA
-
-#### QA 1: live progress
-Run:
-
-```text
-/s:l inspect 3-5 files in this repo and summarize what you found
-```
-
-Expect:
-- visible running status in the parent UI while the subagent is active
-- several recent actions update while child runs
-
-#### QA 2: expanded view
-Expand the completed tool/message row.
-
-Expect:
-- full task is visible
-- action trace is more complete
-- final markdown is readable
-
-#### QA 3: structured files changed
-Run:
-
-```text
-/s:s create or edit two small files and report exactly what changed
-```
-
-Expect:
-- `filesChanged` is visible and sensible
-- summary is clean
-
-#### QA 4: failure rendering
-Break one model config temporarily and run `/s:l ...`.
-
-Expect:
-- clear failure rendering
-- error is understandable
-- UI is not a raw unreadable dump
-
-### Feedback requested
-- Is collapsed view too noisy or too sparse?
-- How many recent actions feel right?
-- Is expanded view worth the complexity?
-- Is `filesChanged` extraction accurate enough?
+- Does slash-command behavior now feel like a natural extension of normal Pi tool UX?
+- Is the lack of extra commentary the right behavior?
+- Does the command feel immediate enough?
 
 ### Status
 - Pending
@@ -300,6 +342,9 @@ Implement inherited child environment with selective extension disabling and run
 - Runtime nesting guard:
   - nested subagent invocation blocked even if config is wrong
 - Clear error for nested invocation attempts
+- Behavior applies consistently regardless of whether the run began from:
+  - a direct `subagent(...)` tool call
+  - `/s:l`, `/s:s`, `/s:d`
 
 ### Acceptance criteria
 - Disabled extensions are actually excluded in child runs
@@ -359,91 +404,7 @@ Expect:
 
 ---
 
-## Chunk 5 — LLM-callable `subagent` tool
-
-### Scope
-Expose the same subagent runner as a tool the main agent can call.
-
-### Deliverables
-- Register tool:
-
-```ts
-subagent({
-  profile: "light" | "standard" | "deep",
-  task: string
-})
-```
-
-- Add tool guidance for the parent agent:
-  - use sparingly
-  - `light/standard/deep` effort heuristic
-- Tool returns structured result to the parent turn
-- Parent agent continues normally after tool completion
-- Same child execution rules as slash commands
-
-### Acceptance criteria
-- Parent can call the tool successfully
-- Parent continues after tool result
-- Delegation heuristic feels sensible, not over-eager
-
-### Manual QA
-
-#### QA 1: explicit delegation request
-Ask the parent agent:
-
-```text
-Use a light subagent to inspect this repo and then tell me what it found.
-```
-
-Expect:
-- tool is called
-- child runs
-- parent continues and summarizes the result
-
-#### QA 2: explicit deep request
-Ask:
-
-```text
-Use a deep subagent to investigate this bug and then tell me the conclusion.
-```
-
-Expect:
-- `deep` profile used
-- parent continues normally afterward
-
-#### QA 3: write access through tool
-Ask:
-
-```text
-Use a standard subagent to create TOOL_SUBAGENT_TEST.md and then tell me what changed.
-```
-
-Expect:
-- child creates the file
-- parent response includes changed-file info
-
-#### QA 4: overuse check
-Ask a simple question:
-
-```text
-What files are here?
-```
-
-Expect:
-- parent should generally not over-delegate trivial work
-
-### Feedback requested
-- Is the parent overusing subagents?
-- Is the heuristic working?
-- Is the parent's continuation helpful?
-- Should tool results be shorter or richer?
-
-### Status
-- Pending
-
----
-
-## Chunk 6 — `/subagents:init` + polish
+## Chunk 5 — `/subagents:init` + polish
 
 ### Scope
 Add interactive config generation once config/runtime behavior is stable.
@@ -549,18 +510,21 @@ If UI matters for the chunk, also include:
 - Do not combine Chunk 2 and Chunk 3
 - Stop after each chunk for real user QA
 - Fix issues before moving to the next chunk
-- Treat Chunk 4 as mandatory before trusting Chunk 5 heavily
+- Treat Chunk 4 as mandatory before trusting delegated subagent execution heavily
 
 ## Exit criteria for v1
 
 v1 is complete when all of the following are true:
 - valid config is discovered and shown correctly
+- `subagent(profile, task)` works as the shared core execution path
+- parent-agent tool calls use a readable live-updating native tool row
 - `/s:l`, `/s:s`, `/s:d` run correctly in the current `cwd`
+- slash-command runs use the same core path and native tool-row UX
 - child subprocesses use configured model + thinking
 - live progress and final rendering are readable
+- Pi's normal working indicator / abort / queue behavior work sensibly during active subagent runs
 - `disabledExtensions` works
 - nested subagents are blocked
-- `subagent(profile, task)` works and parent continues afterward
+- slash-command runs do not add extra parent commentary after completion
 - `/subagents:init` creates valid usable configs
 - all major error cases fail clearly
-```

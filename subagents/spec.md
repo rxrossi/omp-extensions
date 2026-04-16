@@ -49,10 +49,15 @@ Mapping:
 - `/s:d` -> `deep`
 
 Behavior:
-- executes the subagent directly from the extension
-- persists the result in the parent session
-- shows live progress while running
-- does **not** trigger the main agent to continue afterward
+- slash commands are thin wrappers over the same core execution path as the `subagent(profile, task)` tool
+- slash-command runs should surface in the parent session as Pi's normal persisted **tool execution row/block**, not as a separate custom-message row
+- that same tool row should live-update while the subagent is running
+- the collapsed tool row should show a compact preview, and the expanded tool row should show fuller status/details using Pi's normal tool expand behavior
+- uses Pi's normal working/streaming indicator near the editor while active
+- integrates with Pi's normal abort handling for the active run
+- integrates with Pi's normal queued-message behavior
+- after completion, persists the final result in that same tool row
+- slash-command invocations should not produce extra parent-agent commentary after the subagent completes
 
 ### 3.2 Admin/debug commands
 
@@ -77,8 +82,21 @@ Behavior:
 - callable by the main agent
 - may be used autonomously without confirmation
 - runs a single child subagent process
+- is the **core execution path** for v1; `/s:l`, `/s:s`, `/s:d` should route into this same path rather than maintaining a separate slash-command-only implementation
+- uses Pi's native tool execution lifecycle for persistence, progress updates, expansion, working indication, and abort/queue integration
 - returns structured result back to the parent turn
 - parent agent continues normally after tool completion
+
+### 3.4 Queueing model
+
+v1 should use Pi's normal queued-message behavior instead of inventing a separate subagent-only queue.
+
+Implications:
+- a slash-command subagent run occupies the active work slot like other Pi work
+- while a subagent is running, later user messages may queue normally behind it
+- abort should cancel the currently active subagent run
+- queued items should remain queued unless the user clears them through normal Pi behavior
+- no custom subagent queue management UI is required in v1
 
 ## 4. Profile semantics
 
@@ -297,11 +315,14 @@ For v1, `filesChanged` should be inferred from the child's structured final outp
 ### 9.1 Manual slash-command runs
 
 For `/s:l`, `/s:s`, `/s:d`:
-- execute immediately
-- show live progress
-- persist result in parent session
+- execute through the same core subagent tool path as `subagent(profile, task)`
+- surface as a visible persisted **normal Pi tool execution row** in the parent session history, not as an additional custom-message row
+- live-update that same tool row while the child subagent runs
+- use Pi's normal working indicator while active
+- support normal abort of the active run
+- allow later messages to queue behind the run through Pi's normal queueing semantics
 - stop after completion
-- do not trigger a follow-up parent-agent turn
+- do not trigger a follow-up parent-agent turn that adds extra parent commentary
 
 ### 9.2 Tool-driven runs
 
@@ -309,39 +330,54 @@ For `subagent(profile, task)`:
 - execute as a tool call during the parent agent turn
 - return structured tool result
 - allow the parent agent to continue normally
+- use the same rendering/progress path that slash-command runs should use
 
 ## 10. Rendering and session storage
 
 ### 10.1 Session persistence
 
-Subagent results should be persisted in the parent session as a **custom message type** with a custom renderer.
+Subagent runs should be persisted through Pi's **normal tool execution/session storage path**.
+
+v1 should prefer a native tool row/block over inventing a separate custom-message type for subagent runs.
+
+Persistence behavior:
+- each subagent run should correspond to one persisted tool execution row
+- that same row should update while the subagent is running
+- the completed or failed result should remain in that same row
+- slash-command wrappers should not create a second duplicate parent-session row for the same run
 
 ### 10.2 Live progress UX
 
-Default collapsed view should show:
+Default collapsed tool row should show:
 - status
-- last several actions
+- a compact preview of the current/final result
+- while running, the last several actions or latest output tail
 
 Examples of status:
 - running
 - completed
 - failed
+- aborted
 
-Expanded view may show:
+Expanded tool view may show:
 - full delegated task
 - fuller action trace
 - final markdown output
 - config/model metadata
 
-### 10.3 Data stored in message details
+The goal is that the user can watch a subagent run from Pi's normal persisted tool row, using the normal tool expansion UX, instead of relying only on transient UI status text.
 
-Store structured metadata in `details`, including at least:
+### 10.3 Data stored in tool details / renderer state
+
+Store structured metadata in tool result `details` and/or equivalent renderer state, including at least:
 - `profile`
 - `model`
 - `thinking`
 - `cwd`
 - `status`
 - `filesChanged`
+- current/final action trace data needed for rerendering
+- task text
 
 ### 10.4 Success payload shown to parent context
 
@@ -449,18 +485,28 @@ This is an implementation constraint, not a reason to change the UX.
 
 Even if the subagents extension is not disabled correctly by config, the implementation should still include a runtime guard against nested invocation.
 
+### 15.3 Prefer native tool UX over custom message rows
+
+When Pi's native tool execution UI is sufficient, v1 should use that as the rendering/persistence path for subagent runs.
+
+Implications:
+- prefer `registerTool(...)` + normal tool rendering/update semantics over a parallel custom-message implementation
+- slash commands should route into the same tool-centric path instead of maintaining a second bespoke rendering stack
+- do not create duplicate rows by combining a native tool row with an additional custom subagent message row for the same run unless a later proven limitation makes that unavoidable
+
 ## 16. v1 summary
 
 v1 is a profile-based subagent extension with:
 - `/s:l`, `/s:s`, `/s:d`
 - `subagent(profile, task)` tool
+- one shared core execution path for slash commands and tool calls
 - required config in `.pi/subagents.json` or `~/.pi/agent/subagents.json`
 - profiles meaning effort/thoroughness
 - per-profile exact model + thinking
 - stateless child `pi` subprocesses
 - inherited environment with extension denylist
 - direct repo write access
-- live progress UI
-- persisted custom-message results
+- a persisted live-updating native tool row for subagent runs
+- Pi's normal working indicator / abort / queue semantics during active runs
 - `/subagents:init`
 - `/subagents:show`
