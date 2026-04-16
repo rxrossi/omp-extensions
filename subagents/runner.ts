@@ -1,6 +1,11 @@
-import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import type { ExtensionContext } from "@mariozechner/pi-coding-agent";
 import type { ProfileConfig, ProfileName, ThinkingLevel } from "./config";
 import { buildSubagentSystemPrompt } from "./prompt";
+import { extractSubagentText, formatActionLine, parseSubagentFinalOutput, summarizeArgs } from "./parse";
+import type { ParsedSubagentOutput, SubagentProgressSnapshot } from "./types";
 
 export type SubagentRunStatus = "completed" | "failed" | "aborted";
 
@@ -16,6 +21,8 @@ export type SubagentRunResult = {
 	stdout: string;
 	stderr: string;
 	output: string;
+	parsed: ParsedSubagentOutput;
+	progress: SubagentProgressSnapshot;
 };
 
 function parseModelSpec(model: string) {
@@ -30,44 +37,142 @@ function parseModelSpec(model: string) {
 	};
 }
 
-function extractAssistantText(stdout: string) {
-	let latest = "";
-
-	for (const line of stdout.split(/\r?\n/)) {
-		if (!line.trim()) continue;
-
-		let event: any;
-		try {
-			event = JSON.parse(line);
-		} catch {
-			continue;
-		}
-
-		if (event?.type !== "message_end" || event?.message?.role !== "assistant") continue;
-
-		const content = event.message.content;
-		if (typeof content === "string") {
-			latest = content;
-			continue;
-		}
-
-		if (Array.isArray(content)) {
-			latest = content
-				.filter((part) => part && typeof part === "object" && part.type === "text" && typeof part.text === "string")
-				.map((part) => part.text)
-				.join("");
-		}
+function getPiInvocation(args: string[]) {
+	const currentScript = process.argv[1];
+	const isBunVirtualScript = currentScript?.startsWith("/$bunfs/root/");
+	if (currentScript && !isBunVirtualScript && fs.existsSync(currentScript)) {
+		return { command: process.execPath, args: [currentScript, ...args] };
 	}
 
-	return latest.trim();
+	const execName = path.basename(process.execPath).toLowerCase();
+	const isGenericRuntime = /^(node|bun)(\.exe)?$/.test(execName);
+	if (!isGenericRuntime) {
+		return { command: process.execPath, args };
+	}
+
+	return { command: "pi", args };
+}
+
+function createProgressState(profileName: ProfileName, cwd: string): SubagentProgressSnapshot {
+	return {
+		status: "starting",
+		actions: [formatActionLine("starting", `${profileName} subagent`, cwd)],
+		preview: `preparing ${profileName} subagent`,
+	};
+}
+
+function updateProgress(
+	state: SubagentProgressSnapshot,
+	callback: ((snapshot: SubagentProgressSnapshot) => void) | undefined,
+	mutator: (snapshot: SubagentProgressSnapshot) => void,
+) {
+	mutator(state);
+	state.actions = state.actions.slice(-20);
+	callback?.({ ...state, actions: [...state.actions] });
+}
+
+function parseJsonLine(line: string): any {
+	try {
+		return JSON.parse(line);
+	} catch {
+		return undefined;
+	}
+}
+
+function extractAssistantMessageText(message: unknown): string {
+	return extractSubagentText((message as { content?: unknown })?.content);
+}
+
+async function spawnSubagentProcess(
+	args: string[],
+	cwd: string,
+	signal: AbortSignal | undefined,
+	onEvent: (event: any) => void,
+) {
+	return await new Promise<{ stdout: string; stderr: string; code: number; killed: boolean }>((resolve, reject) => {
+		const invocation = getPiInvocation(args);
+		const proc = spawn(invocation.command, invocation.args, {
+			cwd,
+			stdio: ["ignore", "pipe", "pipe"],
+			shell: false,
+		});
+
+		let stdout = "";
+		let stderr = "";
+		let killed = false;
+		let stdoutBuffer = "";
+		let settled = false;
+		let abortTimer: NodeJS.Timeout | undefined;
+
+		const settle = (result: { stdout: string; stderr: string; code: number; killed: boolean }) => {
+			if (settled) return;
+			settled = true;
+			if (abortTimer) clearTimeout(abortTimer);
+			resolve(result);
+		};
+
+		const fail = (error: Error) => {
+			if (settled) return;
+			settled = true;
+			if (abortTimer) clearTimeout(abortTimer);
+			reject(error);
+		};
+
+		const stop = () => {
+			if (killed) return;
+			killed = true;
+			proc.kill("SIGTERM");
+			abortTimer = setTimeout(() => {
+				if (!proc.killed) proc.kill("SIGKILL");
+			}, 5000);
+		};
+
+		if (signal) {
+			if (signal.aborted) stop();
+			else signal.addEventListener("abort", stop, { once: true });
+		}
+
+		proc.stdout?.on("data", (chunk: Buffer | string) => {
+			stdout += chunk.toString();
+			stdoutBuffer += chunk.toString();
+			let newlineIndex = stdoutBuffer.indexOf("\n");
+			while (newlineIndex >= 0) {
+				const line = stdoutBuffer.slice(0, newlineIndex).trim();
+				stdoutBuffer = stdoutBuffer.slice(newlineIndex + 1);
+				if (line) {
+					const event = parseJsonLine(line);
+					if (event) onEvent(event);
+				}
+				newlineIndex = stdoutBuffer.indexOf("\n");
+			}
+		});
+
+		proc.stderr?.on("data", (chunk: Buffer | string) => {
+			stderr += chunk.toString();
+		});
+
+		proc.on("error", (error: Error) => {
+			if (signal) signal.removeEventListener("abort", stop);
+			fail(error instanceof Error ? error : new Error(String(error)));
+		});
+
+		proc.on("close", (code: number | null) => {
+			if (signal) signal.removeEventListener("abort", stop);
+			if (stdoutBuffer.trim()) {
+				const event = parseJsonLine(stdoutBuffer.trim());
+				if (event) onEvent(event);
+			}
+			settle({ stdout, stderr, code: code ?? 0, killed });
+		});
+	});
 }
 
 export async function runSubagent(
-	pi: ExtensionAPI,
 	ctx: ExtensionContext,
 	profileName: ProfileName,
 	profile: ProfileConfig,
 	task: string,
+	onProgress?: (snapshot: SubagentProgressSnapshot) => void,
 ): Promise<SubagentRunResult> {
 	const { provider, modelId } = parseModelSpec(profile.model);
 	const model = ctx.modelRegistry.find(provider, modelId);
@@ -81,8 +186,14 @@ export async function runSubagent(
 		throw new Error(`Subagent profile "${profileName}" cannot authenticate model ${profile.model}: ${auth.error}`);
 	}
 
-	const result = await pi.exec(
-		"pi",
+	const progress = createProgressState(profileName, ctx.cwd);
+	const actionHistory: string[] = [];
+	let assistantOutput = "";
+	let finalText = "";
+
+	const update = (mutator: (snapshot: SubagentProgressSnapshot) => void) => updateProgress(progress, onProgress, mutator);
+
+	const result = await spawnSubagentProcess(
 		[
 			"--mode",
 			"json",
@@ -96,15 +207,99 @@ export async function runSubagent(
 			buildSubagentSystemPrompt(profileName, ctx.cwd),
 			task,
 		],
-		{
-			cwd: ctx.cwd,
-			signal: ctx.signal,
+		ctx.cwd,
+		ctx.signal,
+		(event) => {
+			switch (event?.type) {
+				case "agent_start":
+					update((snapshot) => {
+						snapshot.status = "running";
+						snapshot.preview = `delegated task in ${ctx.cwd}`;
+					});
+					break;
+				case "tool_execution_start": {
+					const toolName = typeof event.toolName === "string" ? event.toolName : "tool";
+					actionHistory.push(formatActionLine("→", toolName, event.args));
+					update((snapshot) => {
+						snapshot.status = "running";
+						snapshot.actions = actionHistory.slice(-20);
+						snapshot.preview = `running ${toolName}`;
+					});
+					break;
+				}
+				case "tool_execution_update": {
+					const toolName = typeof event.toolName === "string" ? event.toolName : "tool";
+					const partial = event.partialResult ? summarizeArgs(event.partialResult, { fromEnd: true }) : "";
+					actionHistory.push(formatActionLine("↻", toolName, event.args, partial));
+					update((snapshot) => {
+						snapshot.status = "running";
+						snapshot.actions = actionHistory.slice(-20);
+						snapshot.preview = partial || `updating ${toolName}`;
+					});
+					break;
+				}
+				case "tool_execution_end": {
+					const toolName = typeof event.toolName === "string" ? event.toolName : "tool";
+					const resultText = summarizeArgs(event.result, { fromEnd: true });
+					const prefix = event.isError ? "✗" : "✓";
+					actionHistory.push(formatActionLine(prefix, toolName, event.args, resultText));
+					update((snapshot) => {
+						snapshot.status = "running";
+						snapshot.actions = actionHistory.slice(-20);
+						snapshot.preview = resultText || `finished ${toolName}`;
+					});
+					break;
+				}
+				case "message_update": {
+					const assistantEvent = event.assistantMessageEvent;
+					if (assistantEvent?.type === "text_delta") {
+						const delta = typeof assistantEvent.delta === "string" ? assistantEvent.delta : "";
+						if (delta) {
+							assistantOutput += delta;
+							update((snapshot) => {
+								snapshot.status = "thinking";
+								snapshot.preview = `drafting response: ${summarizeArgs(assistantOutput)}`;
+							});
+						}
+					}
+					break;
+				}
+				case "message_end": {
+					const message = event.message as { role?: string; content?: unknown } | undefined;
+					if (message?.role === "assistant") {
+						finalText = extractAssistantMessageText(message) || assistantOutput;
+					}
+					break;
+				}
+				case "agent_end": {
+					if (!finalText) {
+						const messages = Array.isArray(event.messages) ? event.messages : [];
+						for (let i = messages.length - 1; i >= 0; i--) {
+							const message = messages[i] as { role?: unknown; content?: unknown };
+							if (message?.role === "assistant") {
+								finalText = extractSubagentText(message.content);
+								break;
+							}
+						}
+					}
+					break;
+				}
+			}
 		},
 	);
 
-	const output = extractAssistantText(result.stdout) || result.stdout.trim() || result.stderr.trim();
 	const aborted = result.killed || ctx.signal?.aborted || false;
 	const status: SubagentRunStatus = aborted ? "aborted" : result.code === 0 ? "completed" : "failed";
+	const finalOutput = finalText.trim() || result.stderr.trim();
+	const parsed = parseSubagentFinalOutput(finalOutput, status);
+	const lastActions = actionHistory.slice(-5);
+	parsed.lastActions = parsed.lastActions.length > 0 ? parsed.lastActions : lastActions;
+
+	const finishedProgress: SubagentProgressSnapshot = {
+		status,
+		actions: actionHistory.length > 0 ? [...actionHistory] : [...lastActions],
+		preview: parsed.summary ?? parsed.error ?? summarizeArgs(finalOutput),
+	};
 
 	return {
 		profile: profileName,
@@ -117,6 +312,8 @@ export async function runSubagent(
 		killed: result.killed,
 		stdout: result.stdout,
 		stderr: result.stderr,
-		output,
+		output: parsed.content,
+		parsed,
+		progress: finishedProgress,
 	};
 }
