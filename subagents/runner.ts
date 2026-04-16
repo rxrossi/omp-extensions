@@ -4,6 +4,17 @@ import path from "node:path";
 import type { ExtensionContext } from "@mariozechner/pi-coding-agent";
 import type { ProfileConfig, ProfileName, ThinkingLevel } from "./config";
 import { buildChildExtensionArgs, buildSubagentChildEnvironment } from "./child-env";
+import {
+	appendLimitedTextFromEnd,
+	appendLimitedTextFromStart,
+	createLimitedTextCapture,
+	finalizeLimitedText,
+	MAX_ACTION_HISTORY,
+	MAX_ASSISTANT_OUTPUT_CHARS,
+	MAX_ASSISTANT_PREVIEW_CHARS,
+	MAX_STDIO_CAPTURE_CHARS,
+	pushBounded,
+} from "./bounded";
 import { buildSubagentSystemPrompt } from "./prompt";
 import { extractSubagentText, formatActionLine, parseSubagentFinalOutput, summarizeArgs } from "./parse";
 import type { ParsedSubagentOutput, SubagentProgressSnapshot } from "./types";
@@ -62,11 +73,7 @@ function createProgressState(profileName: ProfileName, cwd: string): SubagentPro
 	};
 }
 
-function updateProgress(
-	state: SubagentProgressSnapshot,
-	callback: ((snapshot: SubagentProgressSnapshot) => void) | undefined,
-	mutator: (snapshot: SubagentProgressSnapshot) => void,
-) {
+function updateProgress(state: SubagentProgressSnapshot, callback: ((snapshot: SubagentProgressSnapshot) => void) | undefined, mutator: (snapshot: SubagentProgressSnapshot) => void) {
 	mutator(state);
 	state.actions = state.actions.slice(-20);
 	callback?.({ ...state, actions: [...state.actions] });
@@ -84,14 +91,13 @@ function extractAssistantMessageText(message: unknown): string {
 	return extractSubagentText((message as { content?: unknown })?.content);
 }
 
-async function spawnSubagentProcess(
-	args: string[],
-	cwd: string,
-	signal: AbortSignal | undefined,
-	onEvent: (event: any) => void,
-	env: NodeJS.ProcessEnv,
-) {
-	return await new Promise<{ stdout: string; stderr: string; code: number; killed: boolean }>((resolve, reject) => {
+async function spawnSubagentProcess(args: string[], cwd: string, signal: AbortSignal | undefined, onEvent: (event: any) => void, env: NodeJS.ProcessEnv) {
+	return await new Promise<{
+		stdout: string;
+		stderr: string;
+		code: number;
+		killed: boolean;
+	}>((resolve, reject) => {
 		const invocation = getPiInvocation(args);
 		const proc = spawn(invocation.command, invocation.args, {
 			cwd,
@@ -100,8 +106,8 @@ async function spawnSubagentProcess(
 			env,
 		});
 
-		let stdout = "";
-		let stderr = "";
+		let stdout = createLimitedTextCapture();
+		let stderr = createLimitedTextCapture();
 		let killed = false;
 		let stdoutBuffer = "";
 		let settled = false;
@@ -136,8 +142,9 @@ async function spawnSubagentProcess(
 		}
 
 		proc.stdout?.on("data", (chunk: Buffer | string) => {
-			stdout += chunk.toString();
-			stdoutBuffer += chunk.toString();
+			const text = chunk.toString();
+			stdout = appendLimitedTextFromEnd(stdout, text, MAX_STDIO_CAPTURE_CHARS);
+			stdoutBuffer += text;
 			let newlineIndex = stdoutBuffer.indexOf("\n");
 			while (newlineIndex >= 0) {
 				const line = stdoutBuffer.slice(0, newlineIndex).trim();
@@ -151,7 +158,7 @@ async function spawnSubagentProcess(
 		});
 
 		proc.stderr?.on("data", (chunk: Buffer | string) => {
-			stderr += chunk.toString();
+			stderr = appendLimitedTextFromEnd(stderr, chunk.toString(), MAX_STDIO_CAPTURE_CHARS);
 		});
 
 		proc.on("error", (error: Error) => {
@@ -165,7 +172,12 @@ async function spawnSubagentProcess(
 				const event = parseJsonLine(stdoutBuffer.trim());
 				if (event) onEvent(event);
 			}
-			settle({ stdout, stderr, code: code ?? 0, killed });
+			settle({
+				stdout: finalizeLimitedText(stdout, "stdout", MAX_STDIO_CAPTURE_CHARS),
+				stderr: finalizeLimitedText(stderr, "stderr", MAX_STDIO_CAPTURE_CHARS),
+				code: code ?? 0,
+				killed,
+			});
 		});
 	});
 }
@@ -192,7 +204,8 @@ export async function runSubagent(
 
 	const progress = createProgressState(profileName, ctx.cwd);
 	const actionHistory: string[] = [];
-	let assistantOutput = "";
+	let assistantOutput = createLimitedTextCapture();
+	let assistantPreview = createLimitedTextCapture();
 	let finalText = "";
 
 	const update = (mutator: (snapshot: SubagentProgressSnapshot) => void) => updateProgress(progress, onProgress, mutator);
@@ -224,7 +237,7 @@ export async function runSubagent(
 					break;
 				case "tool_execution_start": {
 					const toolName = typeof event.toolName === "string" ? event.toolName : "tool";
-					actionHistory.push(formatActionLine("→", toolName, event.args));
+					pushBounded(actionHistory, formatActionLine("→", toolName, event.args), MAX_ACTION_HISTORY);
 					update((snapshot) => {
 						snapshot.status = "running";
 						snapshot.actions = actionHistory.slice(-20);
@@ -235,7 +248,7 @@ export async function runSubagent(
 				case "tool_execution_update": {
 					const toolName = typeof event.toolName === "string" ? event.toolName : "tool";
 					const partial = event.partialResult ? summarizeArgs(event.partialResult, { fromEnd: true }) : "";
-					actionHistory.push(formatActionLine("↻", toolName, event.args, partial));
+					pushBounded(actionHistory, formatActionLine("↻", toolName, event.args, partial), MAX_ACTION_HISTORY);
 					update((snapshot) => {
 						snapshot.status = "running";
 						snapshot.actions = actionHistory.slice(-20);
@@ -247,7 +260,7 @@ export async function runSubagent(
 					const toolName = typeof event.toolName === "string" ? event.toolName : "tool";
 					const resultText = summarizeArgs(event.result, { fromEnd: true });
 					const prefix = event.isError ? "✗" : "✓";
-					actionHistory.push(formatActionLine(prefix, toolName, event.args, resultText));
+					pushBounded(actionHistory, formatActionLine(prefix, toolName, event.args, resultText), MAX_ACTION_HISTORY);
 					update((snapshot) => {
 						snapshot.status = "running";
 						snapshot.actions = actionHistory.slice(-20);
@@ -260,10 +273,11 @@ export async function runSubagent(
 					if (assistantEvent?.type === "text_delta") {
 						const delta = typeof assistantEvent.delta === "string" ? assistantEvent.delta : "";
 						if (delta) {
-							assistantOutput += delta;
+							assistantOutput = appendLimitedTextFromStart(assistantOutput, delta, MAX_ASSISTANT_OUTPUT_CHARS);
+							assistantPreview = appendLimitedTextFromEnd(assistantPreview, delta, MAX_ASSISTANT_PREVIEW_CHARS);
 							update((snapshot) => {
 								snapshot.status = "thinking";
-								snapshot.preview = `drafting response: ${summarizeArgs(assistantOutput)}`;
+								snapshot.preview = `drafting response: ${summarizeArgs(assistantPreview.value)}`;
 							});
 						}
 					}
@@ -272,7 +286,7 @@ export async function runSubagent(
 				case "message_end": {
 					const message = event.message as { role?: string; content?: unknown } | undefined;
 					if (message?.role === "assistant") {
-						finalText = extractAssistantMessageText(message) || assistantOutput;
+						finalText = extractAssistantMessageText(message) || assistantOutput.value;
 					}
 					break;
 				}
@@ -280,7 +294,10 @@ export async function runSubagent(
 					if (!finalText) {
 						const messages = Array.isArray(event.messages) ? event.messages : [];
 						for (let i = messages.length - 1; i >= 0; i--) {
-							const message = messages[i] as { role?: unknown; content?: unknown };
+							const message = messages[i] as {
+								role?: unknown;
+								content?: unknown;
+							};
 							if (message?.role === "assistant") {
 								finalText = extractSubagentText(message.content);
 								break;
@@ -296,7 +313,8 @@ export async function runSubagent(
 
 	const aborted = result.killed || ctx.signal?.aborted || false;
 	const status: SubagentRunStatus = aborted ? "aborted" : result.code === 0 ? "completed" : "failed";
-	const finalOutput = finalText.trim() || result.stderr.trim();
+	const assistantOutputText = assistantOutput.value.trim();
+	const finalOutput = finalText.trim() || (status === "completed" ? assistantOutputText || result.stderr.trim() : result.stderr.trim() || assistantOutputText);
 	const parsed = parseSubagentFinalOutput(finalOutput, status);
 	const lastActions = actionHistory.slice(-5);
 	parsed.lastActions = parsed.lastActions.length > 0 ? parsed.lastActions : lastActions;
