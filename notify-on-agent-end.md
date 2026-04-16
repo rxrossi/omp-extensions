@@ -5,11 +5,12 @@ A tiny Pi extension that automatically notifies you when Pi finishes a prompt.
 ## What
 
 It listens for Pi's `agent_end` event.
-It also listens for focus updates from `focus-status.ts`.
+It also listens for focus updates from `focus-status.ts` and tmux updates from `tmux-status.ts`.
 Whenever the agent finishes its work, it:
 - does nothing if the Pi editor is focused
 - plays the system `Glass` sound if Pi is unfocused
 - sends a native macOS notification via `osascript` if Pi is unfocused
+- if running inside tmux, uses the tmux window + pane in the title and the tmux session name in the body
 
 ## Why
 
@@ -19,10 +20,12 @@ So you notice immediately when Pi is done, even if you're looking at another win
 
 - Runs automatically on every `agent_end`
 - Uses focus state from `focus-status.ts`
+- Uses tmux metadata from `tmux-status.ts`
 - If Pi is focused, no notification is sent
 - If Pi is unfocused, a notification is sent
-- Uses notification title: `Pi`
-- Uses notification body: `Model finished its work`
+- If tmux metadata is available, uses notification title: `Pi · <window name> · pane <pane index>`
+- If tmux metadata is available, uses notification body: `<session name>`
+- Falls back to title `Pi` and body `Model finished its work` when tmux metadata is unavailable
 - When a notification is sent, it always plays a sound
 
 ## Notes
@@ -30,4 +33,4 @@ So you notice immediately when Pi is done, even if you're looking at another win
 This extension is separate from `notify-macos.ts`.
 Use `notify-macos.ts` for manual notifications, and `notify-on-agent-end.ts` for automatic completion alerts.
 
-This extension expects `focus-status.ts` to be loaded as well, since it relies on the focus events that extension emits.
+This extension expects `focus-status.ts` and `tmux-status.ts` to be loaded as well, since it relies on the events those extensions emit.

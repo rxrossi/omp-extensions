@@ -1,6 +1,14 @@
 import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
 
 let isFocused = true;
+let tmuxContext: {
+	inTmux: boolean;
+	sessionName?: string;
+	windowName?: string;
+	paneIndex?: string;
+} = {
+	inTmux: false,
+};
 
 async function playSound(pi: ExtensionAPI) {
 	await pi.exec("afplay", ["/System/Library/Sounds/Glass.aiff"]);
@@ -8,6 +16,38 @@ async function playSound(pi: ExtensionAPI) {
 
 function escapeAppleScriptString(value: string) {
 	return value.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+}
+
+function updateTmuxContext(status: unknown) {
+	if (!status || typeof status !== "object") return;
+
+	const next = status as {
+		inTmux?: unknown;
+		sessionName?: unknown;
+		windowName?: unknown;
+		paneIndex?: unknown;
+	};
+
+	tmuxContext = {
+		inTmux: Boolean(next.inTmux),
+		sessionName: typeof next.sessionName === "string" ? next.sessionName : undefined,
+		windowName: typeof next.windowName === "string" ? next.windowName : undefined,
+		paneIndex: typeof next.paneIndex === "string" ? next.paneIndex : undefined,
+	};
+}
+
+function getNotificationDetails() {
+	if (!tmuxContext.inTmux || !tmuxContext.windowName || !tmuxContext.paneIndex || !tmuxContext.sessionName) {
+		return {
+			title: "Pi",
+			body: "Model finished its work",
+		};
+	}
+
+	return {
+		title: `Pi · ${tmuxContext.windowName} · pane ${tmuxContext.paneIndex}`,
+		body: tmuxContext.sessionName,
+	};
 }
 
 async function sendNotification(pi: ExtensionAPI, title: string, body: string) {
@@ -23,8 +63,13 @@ export default function (pi: ExtensionAPI) {
 		}
 	});
 
+	pi.events.on("tmux-status:changed", (status) => {
+		updateTmuxContext(status);
+	});
+
 	pi.on("agent_end", async () => {
 		if (isFocused) return;
-		await sendNotification(pi, "Pi", "Model finished its work");
+		const { title, body } = getNotificationDetails();
+		await sendNotification(pi, title, body);
 	});
 }
