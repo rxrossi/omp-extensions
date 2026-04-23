@@ -6,6 +6,7 @@ let tmuxContext: {
 	sessionName?: string;
 	windowName?: string;
 	paneIndex?: string;
+	paneId?: string;
 } = {
 	inTmux: false,
 };
@@ -26,6 +27,7 @@ function updateTmuxContext(status: unknown) {
 		sessionName?: unknown;
 		windowName?: unknown;
 		paneIndex?: unknown;
+		paneId?: unknown;
 	};
 
 	tmuxContext = {
@@ -33,6 +35,7 @@ function updateTmuxContext(status: unknown) {
 		sessionName: typeof next.sessionName === "string" ? next.sessionName : undefined,
 		windowName: typeof next.windowName === "string" ? next.windowName : undefined,
 		paneIndex: typeof next.paneIndex === "string" ? next.paneIndex : undefined,
+		paneId: typeof next.paneId === "string" ? next.paneId : undefined,
 	};
 }
 
@@ -56,6 +59,14 @@ async function sendNotification(pi: ExtensionAPI, title: string, body: string) {
 	await pi.exec("osascript", ["-e", script]);
 }
 
+// Equivalent shell command:
+// tmux set-option -w -t "$TMUX_PANE" @dirty 1
+async function markTmuxWindowDirty(pi: ExtensionAPI) {
+	const target = tmuxContext.paneId || process.env.TMUX_PANE;
+	if (!target) return;
+	await pi.exec("tmux", ["set-option", "-w", "-t", target, "@dirty", "1"]);
+}
+
 export default function (pi: ExtensionAPI) {
 	pi.events.on("focus-status:changed", (status) => {
 		if (status && typeof status === "object" && "active" in status) {
@@ -68,6 +79,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("agent_end", async () => {
+		await markTmuxWindowDirty(pi);
 		if (isFocused) return;
 		const { title, body } = getNotificationDetails();
 		await sendNotification(pi, title, body);
