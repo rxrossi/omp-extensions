@@ -4,9 +4,14 @@ import type { Static } from "@sinclair/typebox";
 import { loadSubagentsConfig, type ProfileName } from "./config";
 import { isSubagentChildProcess } from "./child-env";
 import { parseSubagentFinalOutput } from "./parse";
-import { attachSubagentToolRenderer } from "./render";
-import { runSubagent } from "./runner";
-import type { SubagentProgressSnapshot, SubagentToolDetails } from "./types";
+import { attachParallelSubagentToolRenderer, attachSubagentToolRenderer } from "./render";
+import { renderParallelSubagentMarkdown, runParallelSubagents, runSubagent } from "./runner";
+import type {
+	ParallelProgressSnapshot,
+	ParallelSubagentToolDetails,
+	SubagentProgressSnapshot,
+	SubagentToolDetails,
+} from "./types";
 
 const ProfileSchema = StringEnum(["light", "standard", "deep"] as const, {
 	description: "How much effort/thoroughness the child should use.",
@@ -17,7 +22,25 @@ const SubagentParams = Type.Object({
 	task: Type.String({ description: "Task to delegate to the isolated child pi process." }),
 });
 
+const ParallelSubagentJobSchema = Type.Object({
+	profile: ProfileSchema,
+	task: Type.String({ description: "Task to delegate to an isolated child pi process." }),
+	label: Type.Optional(Type.String({ description: "Optional short label for this child job." })),
+});
+
+const ParallelSubagentParams = Type.Object({
+	jobs: Type.Array(ParallelSubagentJobSchema, {
+		description: "Independent child jobs to run in parallel.",
+		minItems: 1,
+	}),
+	maxConcurrent: Type.Optional(Type.Number({
+		description: "Optional maximum number of child jobs to run at once.",
+		minimum: 1,
+	})),
+});
+
 type SubagentParamsType = Static<typeof SubagentParams>;
+type ParallelSubagentParamsType = Static<typeof ParallelSubagentParams>;
 
 const NESTED_SUBAGENT_ERROR =
 	"Nested subagent invocation is not allowed in v1. This process is already running as a child subagent, so the subagent tool cannot be used here.";
@@ -88,6 +111,28 @@ function buildFailureResult(
 			rawOutput: parsed.rawOutput,
 		},
 		isError: true,
+	};
+}
+
+function buildParallelDetails(ctx: ExtensionContext, snapshot: ParallelProgressSnapshot): ParallelSubagentToolDetails {
+	return {
+		cwd: ctx.cwd,
+		status: snapshot.status,
+		queued: snapshot.queued,
+		running: snapshot.running,
+		completed: snapshot.completed,
+		failed: snapshot.failed,
+		jobs: snapshot.jobs.map((job) => ({ ...job, filesChanged: [...job.filesChanged], lastActions: [...job.lastActions] })),
+		summary: snapshot.summary,
+		filesChanged: [...snapshot.filesChanged],
+		errors: [...snapshot.errors],
+	};
+}
+
+function buildParallelPartialResult(ctx: ExtensionContext, snapshot: ParallelProgressSnapshot): AgentToolResult<ParallelSubagentToolDetails> {
+	return {
+		content: [{ type: "text", text: snapshot.summary || `Running ${snapshot.running} child job(s)...` }],
+		details: buildParallelDetails(ctx, snapshot),
 	};
 }
 
@@ -162,6 +207,65 @@ export async function executeSubagentToolCall(
 	}
 }
 
+export async function executeParallelSubagentToolCall(
+	params: ParallelSubagentParamsType,
+	_signal: AbortSignal | undefined,
+	onUpdate: AgentToolUpdateCallback<ParallelSubagentToolDetails> | undefined,
+	ctx: ExtensionContext,
+): Promise<AgentToolResult<ParallelSubagentToolDetails>> {
+	if (isSubagentChildProcess()) {
+		return {
+			content: [{ type: "text", text: NESTED_SUBAGENT_ERROR }],
+			details: {
+				cwd: ctx.cwd,
+				status: "failed",
+				queued: 0,
+				running: 0,
+				completed: 0,
+				failed: params.jobs.length,
+				jobs: params.jobs.map((job: ParallelSubagentParamsType["jobs"][number], index: number) => ({
+					index,
+					label: job.label,
+					profile: job.profile,
+					task: job.task,
+					status: "failed",
+					preview: NESTED_SUBAGENT_ERROR,
+					error: NESTED_SUBAGENT_ERROR,
+					filesChanged: [],
+					lastActions: [NESTED_SUBAGENT_ERROR],
+				})),
+				summary: NESTED_SUBAGENT_ERROR,
+				filesChanged: [],
+				errors: params.jobs.map((job: ParallelSubagentParamsType["jobs"][number], index: number) => ({ index, label: job.label, profile: job.profile, error: NESTED_SUBAGENT_ERROR })),
+			},
+			isError: true,
+		};
+	}
+
+	const config = loadSubagentsConfig(ctx.cwd);
+	const emit = (snapshot: ParallelProgressSnapshot) => {
+		onUpdate?.(buildParallelPartialResult(ctx, snapshot));
+	};
+
+	const result = await runParallelSubagents(ctx, params.jobs, config.profiles, config.disabledExtensions, params.maxConcurrent, emit);
+	return {
+		content: [{ type: "text", text: renderParallelSubagentMarkdown(result) }],
+		details: {
+			cwd: result.cwd,
+			status: result.status,
+			queued: result.progress.queued,
+			running: result.progress.running,
+			completed: result.progress.completed,
+			failed: result.progress.failed,
+			jobs: result.progress.jobs,
+			summary: result.summary,
+			filesChanged: result.filesChanged,
+			errors: result.errors,
+		},
+		isError: result.status === "failed",
+	};
+}
+
 export function registerSubagentTool(pi: ExtensionAPI) {
 	const tool = attachSubagentToolRenderer(
 		defineTool({
@@ -187,5 +291,31 @@ export function registerSubagentTool(pi: ExtensionAPI) {
 		}),
 	);
 
+	const parallelTool = attachParallelSubagentToolRenderer(
+		defineTool({
+			name: "subagents_parallel",
+			label: "Subagents Parallel",
+			description:
+				"Run multiple isolated child pi subagents in parallel. Use when the delegated jobs are independent and can safely share the same working directory.",
+			promptSnippet: "subagents_parallel(jobs, maxConcurrent?): run multiple isolated child Pi subagents in parallel and aggregate the results.",
+			promptGuidelines: [
+				"Use subagents_parallel only for independent delegated jobs.",
+				"Successful child jobs should still be useful even if another child fails.",
+				"Parallel child jobs share the same cwd; avoid overlapping writes unless you are intentionally taking that risk.",
+			],
+			parameters: ParallelSubagentParams,
+			async execute(
+				_toolCallId: string,
+				params: ParallelSubagentParamsType,
+				signal: AbortSignal | undefined,
+				onUpdate: AgentToolUpdateCallback<ParallelSubagentToolDetails> | undefined,
+				ctx: ExtensionContext,
+			) {
+				return executeParallelSubagentToolCall(params, signal, onUpdate, ctx);
+			},
+		}),
+	);
+
 	pi.registerTool(tool);
+	pi.registerTool(parallelTool);
 }

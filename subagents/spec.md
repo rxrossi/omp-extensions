@@ -3,7 +3,7 @@
 Status: draft v1
 Location: `~/.pi/agent/extensions/subagents/`
 Scope: global pi extension
-Implementation note: `subagent(profile, task)`, `/subagents:show`, child env filtering / no nesting, and `/subagents:init` are implemented. Slash-command wrappers `/s:l`, `/s:s`, `/s:d` are still temporarily unavailable while chunk 3 is being fixed.
+Implementation note: `subagent(profile, task)`, `subagents_parallel({ jobs, maxConcurrent? })`, `/subagents:show`, child env filtering / no nesting, and `/subagents:init` are implemented. Slash-command wrappers `/s:l`, `/s:s`, `/s:d` are still temporarily unavailable while chunk 3 is being fixed.
 
 ## 1. Goal
 
@@ -25,7 +25,6 @@ Each profile maps to a repo-configurable:
 Out of scope for v1:
 
 - specialized personas/agents
-- parallel subagent runs
 - chained workflows
 - profile-specific tool allowlists
 - child session persistence/resume
@@ -65,10 +64,9 @@ Behavior:
 - `/subagents:init`
 - `/subagents:show`
 
-### 3.3 LLM-callable tool
+### 3.3 LLM-callable tools
 
-Tool name:
-- `subagent`
+#### `subagent`
 
 Parameters:
 
@@ -83,10 +81,36 @@ Behavior:
 - callable by the main agent
 - may be used autonomously without confirmation
 - runs a single child subagent process
-- is the **core execution path** for v1; `/s:l`, `/s:s`, `/s:d` should route into this same path rather than maintaining a separate slash-command-only implementation
+- is the **core single-child execution path** for v1; `/s:l`, `/s:s`, `/s:d` should route into this same path rather than maintaining a separate slash-command-only implementation
 - uses Pi's native tool execution lifecycle for persistence, progress updates, expansion, working indication, and abort/queue integration
 - returns structured result back to the parent turn
 - parent agent continues normally after tool completion
+
+#### `subagents_parallel`
+
+Parameters:
+
+```ts
+{
+  jobs: Array<{
+    profile: "light" | "standard" | "deep";
+    task: string;
+    label?: string;
+  }>;
+  maxConcurrent?: number;
+}
+```
+
+Behavior:
+- callable by the main agent
+- may be used autonomously without confirmation
+- runs multiple child subagent processes with bounded concurrency in the same `cwd`
+- is intended only for **independent delegated jobs**
+- does **not** implement write-conflict detection, prevention, merging, or serialization
+- uses Pi's native tool execution lifecycle for persistence, progress updates, expansion, working indication, and abort integration
+- returns aggregated structured results back to the parent turn
+- preserves successful child results even if one or more sibling jobs fail
+- should only set the overall tool call to an error when all child jobs fail, or when orchestration itself fails
 
 ### 3.4 Queueing model
 
@@ -212,6 +236,8 @@ Properties:
 - no child session persistence
 - no nesting allowed in v1
 
+`subagents_parallel(...)` orchestrates multiple such child subprocesses concurrently, subject to `maxConcurrent`.
+
 ### 6.2 Working directory
 
 The child process runs in the parent session's **exact current `cwd`**.
@@ -221,6 +247,8 @@ The child receives:
 - current repo / filesystem context implicitly via `cwd`
 
 The child does **not** receive parent conversation transcript by default.
+
+For `subagents_parallel(...)`, all child jobs share that same `cwd`. v1 does not include any write-conflict strategy across sibling jobs.
 
 ### 6.3 Tools and repo access
 
@@ -333,6 +361,14 @@ For `subagent(profile, task)`:
 - allow the parent agent to continue normally
 - use the same rendering/progress path that slash-command runs should use
 
+For `subagents_parallel({ jobs, maxConcurrent? })`:
+- execute as a tool call during the parent agent turn
+- return aggregated structured tool result
+- preserve successful child results when sibling jobs fail
+- include clear per-child errors for failed jobs
+- only mark the overall call as an error when all child jobs fail, or orchestration itself fails
+- use one native tool row with grouped progress and grouped final rendering
+
 ## 10. Rendering and session storage
 
 ### 10.1 Session persistence
@@ -382,15 +418,26 @@ Store structured metadata in tool result `details` and/or equivalent renderer st
 
 ### 10.4 Success payload shown to parent context
 
-Default useful result shape:
+Default useful result shape for `subagent(...)`:
 - summary
 - files changed
 
+Default useful result shape for `subagents_parallel(...)`:
+- overall summary
+- per-child results
+- files changed aggregated from successful children
+- per-child errors when applicable
+
 ### 10.5 Failure payload shown to parent context
 
-Default useful failure shape:
+Default useful failure shape for `subagent(...)`:
 - error summary
 - last several actions
+
+Default useful mixed-failure shape for `subagents_parallel(...)`:
+- overall summary
+- successful child results preserved normally
+- explicit failed-child entries with clear errors
 
 ## 11. `/subagents:init`
 
@@ -500,14 +547,16 @@ Implications:
 v1 is a profile-based subagent extension with:
 - `/s:l`, `/s:s`, `/s:d`
 - `subagent(profile, task)` tool
-- one shared core execution path for slash commands and tool calls
+- `subagents_parallel({ jobs, maxConcurrent? })` tool
+- one shared core single-child execution path for slash commands and tool calls
 - required config in `.pi/subagents.json` or `~/.pi/agent/subagents.json`
 - profiles meaning effort/thoroughness
 - per-profile exact model + thinking
 - stateless child `pi` subprocesses
 - inherited environment with extension denylist
 - direct repo write access
-- a persisted live-updating native tool row for subagent runs
+- a persisted live-updating native tool row for single or parallel subagent runs
 - Pi's normal working indicator / abort / queue semantics during active runs
+- partial-success aggregation for parallel runs
 - `/subagents:init`
 - `/subagents:show`

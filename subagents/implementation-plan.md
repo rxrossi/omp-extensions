@@ -1,7 +1,7 @@
 # Subagents Extension Implementation Plan
 
 Status: updated in progress
-Current implementation status: Chunks 1, 2, 4, and 5 are implemented. Chunk 3 is still pending / partially disabled.
+Current implementation status: Chunks 1, 2, 4, and 5 are implemented. Parallel orchestration via `subagents_parallel(...)` is also implemented. Chunk 3 is still pending / partially disabled.
 Related spec: `~/.pi/agent/extensions/subagents/spec.md`
 
 ## Goals of this plan
@@ -38,6 +38,7 @@ Build order:
 3. Slash-command wrappers on the same tool path
 4. Child environment control (`disabledExtensions`, no nesting)
 5. Interactive config initialization
+6. Parallel orchestration via `subagents_parallel(...)`
 
 Rationale:
 - Validate the config contract before subprocess work
@@ -46,6 +47,7 @@ Rationale:
 - Add slash wrappers only after the tool path is stable
 - Validate environment/safety before trusting delegation heavily
 - Generate config only after runtime behavior is stable
+- Add grouped parallel orchestration only after the single-child path is proven stable
 
 ## Proposed file layout
 
@@ -509,11 +511,93 @@ If UI matters for the chunk, also include:
 - Fix issues before moving to the next chunk
 - Treat Chunk 4 as mandatory before trusting delegated subagent execution heavily
 
+## Chunk 6 — Parallel orchestration via `subagents_parallel(...)`
+
+### Scope
+Add a grouped parallel tool that runs multiple independent child subagents with bounded concurrency and returns partial results when some children fail.
+
+### Deliverables
+- Register tool:
+
+```ts
+subagents_parallel({
+  jobs: [
+    { profile: "light" | "standard" | "deep", task: string, label?: string }
+  ],
+  maxConcurrent?: number
+})
+```
+
+- Run multiple child `pi` subprocesses in the same `cwd`
+- Reuse the same config, profile resolution, model validation, disabled-extension filtering, and no-nesting guard as the single-child path
+- Use one native tool row with grouped progress and grouped final rendering
+- Return partial success when one or more children succeed and one or more fail
+- Preserve successful child results and files-changed data even when sibling jobs fail
+- Return `isError: true` only when all child jobs fail, or orchestration itself fails
+- Do not implement write-conflict detection, prevention, merge logic, or write serialization across sibling jobs
+
+### Acceptance criteria
+- `subagents_parallel(...)` can run multiple independent child jobs
+- `maxConcurrent` bounds active child count
+- mixed success/failure returns successful child outputs plus explicit failed-child errors
+- overall tool row remains readable in collapsed and expanded states
+- parent abort stops active child jobs and preserves already-finished child results
+
+### Manual QA
+
+#### QA 1: all succeed
+Ask the parent agent:
+
+```text
+Use subagents_parallel to run two independent repo inspection tasks and summarize both results.
+```
+
+Expect:
+- one grouped tool row appears
+- both children complete
+- final output includes both successful results
+
+#### QA 2: partial failure
+Ask the parent agent to run one normal child and one intentionally broken child.
+
+Expect:
+- successful child result is preserved normally
+- failed child is reported clearly
+- overall call is not marked as a total failure if at least one child succeeds
+
+#### QA 3: direct writes in parallel
+Ask for two independent file creations.
+
+Expect:
+- both children may write directly in the repo
+- no conflict handling is attempted
+- changed files are aggregated from successful children
+
+#### QA 4: abort
+1. Start several longer-running child jobs
+2. Abort while some are still active
+
+Expect:
+- active children stop
+- already-completed children remain represented in the final result
+- aborted children are shown clearly
+
+### Feedback requested
+- Is grouped rendering readable enough?
+- Is partial-failure behavior intuitive?
+- Is the lack of write-conflict handling acceptable for the intended tasks?
+
+### Status
+- Implemented
+
+---
+
 ## Exit criteria for v1
 
 v1 is complete when all of the following are true:
 - valid config is discovered and shown correctly
 - `subagent(profile, task)` works as the shared core execution path
+- `subagents_parallel({ jobs, maxConcurrent? })` works for independent grouped runs
 - parent-agent tool calls use a readable live-updating native tool row
 - `/s:l`, `/s:s`, `/s:d` run correctly in the current `cwd`
 - slash-command runs use the same core path and native tool-row UX

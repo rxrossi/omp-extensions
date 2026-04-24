@@ -17,7 +17,17 @@ import {
 } from "./bounded";
 import { buildSubagentSystemPrompt } from "./prompt";
 import { extractSubagentText, formatActionLine, parseSubagentFinalOutput, summarizeArgs } from "./parse";
-import type { ParsedSubagentOutput, SubagentProgressSnapshot } from "./types";
+import type {
+	ParallelProgressJobSnapshot,
+	ParallelProgressSnapshot,
+	ParallelSubagentError,
+	ParallelSubagentJob,
+	ParallelSubagentJobResult,
+	ParallelSubagentRunResult,
+	ParallelSubagentRunStatus,
+	ParsedSubagentOutput,
+	SubagentProgressSnapshot,
+} from "./types";
 
 export type SubagentRunStatus = "completed" | "failed" | "aborted";
 
@@ -340,4 +350,291 @@ export async function runSubagent(
 		parsed,
 		progress: finishedProgress,
 	};
+}
+
+function buildInitialParallelJob(job: ParallelSubagentJob, index: number): ParallelProgressJobSnapshot {
+	return {
+		index,
+		label: job.label,
+		profile: job.profile,
+		task: job.task,
+		status: "queued",
+		filesChanged: [],
+		lastActions: [],
+	};
+}
+
+function buildParallelSummary(results: ParallelSubagentJobResult[], errors: ParallelSubagentError[]) {
+	const succeeded = results.filter((result) => result.status === "completed");
+	const failed = results.length - succeeded.length;
+	const parts = [`Completed ${succeeded.length} of ${results.length} subagents successfully.`];
+	if (succeeded.length > 0) {
+		parts.push(
+			`Successful jobs: ${succeeded
+				.map((result) => `[${result.label ?? `#${result.index + 1}`}] ${result.summary ?? "completed"}`)
+				.join("; ")}`,
+		);
+	}
+	if (failed > 0) {
+		parts.push(
+			`Failed jobs: ${errors
+				.map((error) => `[${error.label ?? `#${error.index + 1}`}] ${error.error}`)
+				.join("; ")}`,
+		);
+	}
+	return parts.join(" ");
+}
+
+function buildParallelMarkdown(result: ParallelSubagentRunResult) {
+	const lines: string[] = ["## Summary", result.summary];
+	const succeeded = result.jobs.filter((job) => job.status === "completed");
+	const failed = result.jobs.filter((job) => job.status !== "completed");
+
+	if (succeeded.length > 0) {
+		lines.push("", "## Successful Results");
+		for (const job of succeeded) {
+			lines.push(`- [${job.label ?? `#${job.index + 1}`}] (${job.profile}) ${job.summary ?? "Completed successfully."}`);
+		}
+	}
+
+	if (failed.length > 0) {
+		lines.push("", "## Failed Jobs");
+		for (const job of failed) {
+			lines.push(`- [${job.label ?? `#${job.index + 1}`}] (${job.profile}) ${job.error ?? "Failed."}`);
+		}
+	}
+
+	if (result.filesChanged.length > 0) {
+		lines.push("", "## Files Changed");
+		for (const file of result.filesChanged) lines.push(`- ${file}`);
+	}
+
+	return lines.join("\n").trim();
+}
+
+function deriveParallelStatus(results: ParallelSubagentJobResult[]): ParallelSubagentRunStatus {
+	if (results.length === 0) return "failed";
+	const succeeded = results.filter((result) => result.status === "completed").length;
+	if (succeeded === results.length) return "completed";
+	if (succeeded > 0) return "partial_failed";
+	return "failed";
+}
+
+function buildParallelProgress(jobs: ParallelProgressJobSnapshot[], summary?: string, filesChanged: string[] = [], errors: ParallelSubagentError[] = []): ParallelProgressSnapshot {
+	const queued = jobs.filter((job) => job.status === "queued").length;
+	const running = jobs.filter((job) => job.status === "running").length;
+	const completed = jobs.filter((job) => job.status === "completed").length;
+	const failed = jobs.filter((job) => job.status === "failed" || job.status === "aborted").length;
+	const finished = completed + failed === jobs.length;
+	const status = finished ? (completed === jobs.length ? "completed" : completed > 0 ? "partial_failed" : "failed") : queued === jobs.length ? "starting" : "running";
+	return {
+		status,
+		queued,
+		running,
+		completed,
+		failed,
+		jobs: jobs.map((job) => ({ ...job, filesChanged: [...job.filesChanged], lastActions: [...job.lastActions] })),
+		summary,
+		filesChanged: [...filesChanged],
+		errors: [...errors],
+	};
+}
+
+function dedupeFilesChanged(results: ParallelSubagentJobResult[]) {
+	const files = new Set<string>();
+	for (const result of results) {
+		for (const file of result.filesChanged) files.add(file);
+	}
+	return [...files];
+}
+
+function createJobErrorResult(job: ParallelSubagentJob, index: number, error: unknown, lastSnapshot: SubagentProgressSnapshot): ParallelSubagentJobResult {
+	const status: SubagentRunStatus = lastSnapshot.status === "aborted" ? "aborted" : "failed";
+	const message = error instanceof Error ? error.message : String(error);
+	const parsed = parseSubagentFinalOutput(message, status);
+	const lastActions = parsed.lastActions.length > 0 ? parsed.lastActions : lastSnapshot.actions.slice(-5);
+	return {
+		index,
+		label: job.label,
+		profile: job.profile,
+		task: job.task,
+		status,
+		summary: parsed.summary,
+		error: parsed.error ?? message,
+		lastActions,
+		filesChanged: [],
+		notes: parsed.notes,
+		rawOutput: parsed.rawOutput,
+		structured: parsed.structured,
+	};
+}
+
+export async function runParallelSubagents(
+	ctx: ExtensionContext,
+	jobs: ParallelSubagentJob[],
+	profiles: Record<ProfileName, ProfileConfig>,
+	disabledExtensions: string[],
+	maxConcurrent = Math.min(3, jobs.length),
+	onProgress?: (snapshot: ParallelProgressSnapshot) => void,
+): Promise<ParallelSubagentRunResult> {
+	const concurrency = Math.max(1, Math.min(maxConcurrent || 1, jobs.length));
+	const progressJobs = jobs.map(buildInitialParallelJob);
+	const results: Array<ParallelSubagentJobResult | undefined> = new Array(jobs.length);
+	const errors: ParallelSubagentError[] = [];
+	let nextIndex = 0;
+
+	const emit = () => {
+		const currentResults = results.filter((result): result is ParallelSubagentJobResult => Boolean(result));
+		const filesChanged = dedupeFilesChanged(currentResults.filter((result) => result.status === "completed"));
+		const summary = currentResults.length > 0 ? buildParallelSummary(currentResults, errors) : undefined;
+		onProgress?.(buildParallelProgress(progressJobs, summary, filesChanged, errors));
+	};
+
+	emit();
+
+	const worker = async () => {
+		while (true) {
+			const index = nextIndex;
+			nextIndex++;
+			if (index >= jobs.length) return;
+
+			if (ctx.signal?.aborted) return;
+
+			const job = jobs[index];
+			let lastSnapshot: SubagentProgressSnapshot = {
+				status: "starting",
+				actions: [`starting ${job.profile} subagent in ${ctx.cwd}`],
+				preview: `delegating task: ${job.task}`,
+			};
+
+			progressJobs[index] = {
+				...progressJobs[index],
+				status: "running",
+				preview: lastSnapshot.preview,
+				lastActions: [...lastSnapshot.actions.slice(-5)],
+			};
+			emit();
+
+			try {
+				const result = await runSubagent(ctx, job.profile, profiles[job.profile], job.task, disabledExtensions, (snapshot) => {
+					lastSnapshot = snapshot;
+					progressJobs[index] = {
+						...progressJobs[index],
+						status: snapshot.status === "completed" || snapshot.status === "failed" || snapshot.status === "aborted" ? snapshot.status : "running",
+						preview: snapshot.preview,
+						lastActions: [...snapshot.actions.slice(-5)],
+					};
+					emit();
+				});
+
+				const jobResult: ParallelSubagentJobResult = {
+					index,
+					label: job.label,
+					profile: result.profile,
+					task: result.task,
+					status: result.status,
+					summary: result.parsed.summary,
+					error: result.parsed.error,
+					lastActions: result.parsed.lastActions,
+					filesChanged: result.parsed.filesChanged,
+					notes: result.parsed.notes,
+					rawOutput: result.parsed.rawOutput,
+					structured: result.parsed.structured,
+				};
+				results[index] = jobResult;
+
+				progressJobs[index] = {
+					...progressJobs[index],
+					status: result.status,
+					preview: result.progress.preview,
+					summary: result.parsed.summary,
+					error: result.parsed.error,
+					filesChanged: [...result.parsed.filesChanged],
+					lastActions: [...result.parsed.lastActions],
+				};
+
+				if (result.status !== "completed") {
+					errors.push({
+						index,
+						label: job.label,
+						profile: job.profile,
+						error: result.parsed.error ?? `${job.label ?? `Job #${index + 1}`} failed.`,
+					});
+				}
+				emit();
+			} catch (error) {
+				const jobResult = createJobErrorResult(job, index, error, lastSnapshot);
+				results[index] = jobResult;
+				progressJobs[index] = {
+					...progressJobs[index],
+					status: jobResult.status,
+					preview: jobResult.error,
+					summary: jobResult.summary,
+					error: jobResult.error,
+					filesChanged: [],
+					lastActions: [...jobResult.lastActions],
+				};
+				errors.push({
+					index,
+					label: job.label,
+					profile: job.profile,
+					error: jobResult.error ?? `${job.label ?? `Job #${index + 1}`} failed.`,
+				});
+				emit();
+			}
+		}
+	};
+
+	await Promise.all(Array.from({ length: concurrency }, () => worker()));
+
+	if (ctx.signal?.aborted) {
+		for (let i = 0; i < jobs.length; i++) {
+			if (results[i]) continue;
+			const job = jobs[i];
+			results[i] = {
+				index: i,
+				label: job.label,
+				profile: job.profile,
+				task: job.task,
+				status: "aborted",
+				error: "Subagent aborted.",
+				lastActions: [],
+				filesChanged: [],
+				structured: false,
+				rawOutput: "Subagent aborted.",
+			};
+			progressJobs[i] = {
+				...progressJobs[i],
+				status: "aborted",
+				preview: "Subagent aborted.",
+				error: "Subagent aborted.",
+				filesChanged: [],
+				lastActions: [],
+			};
+			errors.push({ index: i, label: job.label, profile: job.profile, error: "Subagent aborted." });
+		}
+	}
+
+	const finalizedResults = results.filter((result): result is ParallelSubagentJobResult => Boolean(result));
+	const status = deriveParallelStatus(finalizedResults);
+	const filesChanged = dedupeFilesChanged(finalizedResults.filter((result) => result.status === "completed"));
+	const summary = buildParallelSummary(finalizedResults, errors);
+	const progress = buildParallelProgress(progressJobs, summary, filesChanged, errors);
+
+	return {
+		status,
+		cwd: ctx.cwd,
+		jobs: finalizedResults,
+		summary,
+		filesChanged,
+		errors,
+		progress: {
+			...progress,
+			status,
+		},
+	};
+}
+
+export function renderParallelSubagentMarkdown(result: ParallelSubagentRunResult) {
+	return buildParallelMarkdown(result);
 }
