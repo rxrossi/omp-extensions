@@ -2,7 +2,8 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
-import type { ExtensionAPI, ExtensionCommandContext } from "@mariozechner/pi-coding-agent";
+import { DynamicBorder, type ExtensionAPI, type ExtensionCommandContext } from "@mariozechner/pi-coding-agent";
+import { Container, fuzzyFilter, Input, Key, matchesKey, Text } from "@mariozechner/pi-tui";
 import type { ThinkingLevel } from "./config";
 import { listCandidateExtensionIdentities } from "./child-env";
 
@@ -50,10 +51,115 @@ async function chooseConfigTarget(ctx: ExtensionCommandContext) {
 }
 
 async function chooseModel(ctx: ExtensionCommandContext, profileName: string, models: AvailableModel[]) {
-	const labels = models.map(toModelLabel);
-	const choice = await ctx.ui.select(`Choose model for ${profileName}:`, labels);
+	const items = models.map((model) => ({
+		value: toModelSpec(model),
+		label: toModelLabel(model),
+		provider: model.provider,
+		id: model.id,
+	}));
+
+	const choice = await ctx.ui.custom<string | null>((tui, theme, _kb, done) => {
+		const container = new Container();
+		const searchInput = new Input();
+		const filterText = new Text("", 1, 0);
+		const listContainer = new Container();
+		let filteredItems = items;
+		let selectedIndex = 0;
+
+		function updateList() {
+			listContainer.clear();
+			filterText.setText(theme.fg("dim", `Filter: ${searchInput.getValue() || "(none)"} • ${filteredItems.length} match${filteredItems.length === 1 ? "" : "es"}`));
+
+			if (filteredItems.length === 0) {
+				listContainer.addChild(new Text(theme.fg("warning", "  No matching models"), 0, 0));
+				return;
+			}
+
+			const maxVisible = 10;
+			const startIndex = Math.max(0, Math.min(selectedIndex - Math.floor(maxVisible / 2), filteredItems.length - maxVisible));
+			const endIndex = Math.min(startIndex + maxVisible, filteredItems.length);
+
+			for (let index = startIndex; index < endIndex; index += 1) {
+				const item = filteredItems[index];
+				if (!item) continue;
+				const isSelected = index === selectedIndex;
+				const prefix = isSelected ? theme.fg("accent", "→ ") : "  ";
+				const modelText = isSelected ? theme.fg("accent", item.id) : item.id;
+				const providerText = theme.fg("muted", `[${item.provider}]`);
+				listContainer.addChild(new Text(`${prefix}${modelText} ${providerText}`, 0, 0));
+			}
+
+			if (startIndex > 0 || endIndex < filteredItems.length) {
+				listContainer.addChild(new Text(theme.fg("dim", `  (${selectedIndex + 1}/${filteredItems.length})`), 0, 0));
+			}
+		}
+
+		function filterItems(query: string) {
+			filteredItems = query
+				? fuzzyFilter(items, query, (item) => `${item.id} ${item.provider} ${item.value} ${item.label}`)
+				: items;
+			selectedIndex = Math.min(selectedIndex, Math.max(0, filteredItems.length - 1));
+			updateList();
+		}
+
+		searchInput.setValue("");
+		container.addChild(new DynamicBorder((s: string) => theme.fg("accent", s)));
+		container.addChild(new Text(theme.fg("accent", theme.bold(`Choose model for ${profileName}:`)), 1, 0));
+		container.addChild(new Text(theme.fg("dim", "Type in the search box • ↑↓ navigate • enter select • esc cancel"), 1, 0));
+		container.addChild(searchInput);
+		container.addChild(filterText);
+		container.addChild(listContainer);
+		container.addChild(new DynamicBorder((s: string) => theme.fg("accent", s)));
+		filterItems("");
+
+		return {
+			get focused() {
+				return searchInput.focused;
+			},
+			set focused(value: boolean) {
+				searchInput.focused = value;
+			},
+			render: (width) => container.render(width),
+			invalidate: () => container.invalidate(),
+			handleInput: (data) => {
+				if (matchesKey(data, Key.escape)) {
+					done(null);
+					return;
+				}
+
+				if (matchesKey(data, Key.up)) {
+					if (filteredItems.length > 0) {
+						selectedIndex = selectedIndex === 0 ? filteredItems.length - 1 : selectedIndex - 1;
+						updateList();
+						tui.requestRender();
+					}
+					return;
+				}
+
+				if (matchesKey(data, Key.down)) {
+					if (filteredItems.length > 0) {
+						selectedIndex = selectedIndex === filteredItems.length - 1 ? 0 : selectedIndex + 1;
+						updateList();
+						tui.requestRender();
+					}
+					return;
+				}
+
+				if (matchesKey(data, Key.enter)) {
+					const selected = filteredItems[selectedIndex];
+					if (selected) done(selected.value);
+					return;
+				}
+
+				searchInput.handleInput(data);
+				filterItems(searchInput.getValue());
+				tui.requestRender();
+			},
+		};
+	});
+
 	if (!choice) return undefined;
-	return models[labels.indexOf(choice)];
+	return models.find((model) => toModelSpec(model) === choice);
 }
 
 async function chooseThinkingLevel(ctx: ExtensionCommandContext, profileName: string, model: AvailableModel) {
