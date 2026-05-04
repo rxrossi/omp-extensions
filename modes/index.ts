@@ -24,11 +24,6 @@ type NotifyContext = {
 	hasUI: boolean;
 	ui: {
 		notify(message: string, level: NotifyLevel): void;
-		setStatus(key: string, value: string | undefined): void;
-		theme: {
-			bold(text: string): string;
-			fg(color: string, text: string): string;
-		};
 		select(title: string, items: string[]): Promise<string | undefined>;
 	};
 	cwd: string;
@@ -179,20 +174,6 @@ export default function (pi: ExtensionAPI) {
 		}
 	}
 
-	function updateStatus(ctx: NotifyContext) {
-		if (!ctx.hasUI) return;
-		syncModeFromCurrentState(ctx);
-
-		if (!config || !activeMode) {
-			ctx.ui.setStatus("modes", undefined);
-			return;
-		}
-
-		const profile = config.profiles[activeMode];
-		const label = `${ctx.ui.theme.fg("accent", ctx.ui.theme.bold(`mode:${activeMode}`))} ${ctx.ui.theme.fg("dim", `${profile.model}:${profile.thinking}`)}`;
-		ctx.ui.setStatus("modes", label);
-	}
-
 	function loadConfig(cwd: string) {
 		config = loadModesConfig(cwd);
 		return config;
@@ -227,7 +208,6 @@ export default function (pi: ExtensionAPI) {
 		pi.setThinkingLevel(profile.thinking);
 		activeMode = modeName;
 		pi.appendEntry("modes-state", { name: modeName });
-		updateStatus(ctx);
 		syncEditorBorder();
 
 		if (options?.notify !== false) {
@@ -390,12 +370,10 @@ export default function (pi: ExtensionAPI) {
 		try {
 			config = loadConfig(ctx.cwd);
 			syncModeFromCurrentState(ctx as NotifyContext, { fallbackToSaved: true });
-			updateStatus(ctx as NotifyContext);
 			syncEditorBorder();
 		} catch (error) {
 			config = undefined;
 			activeMode = undefined;
-			if (ctx.hasUI) ctx.ui.setStatus("modes", undefined);
 			const message = error instanceof Error ? error.message : String(error);
 			if (!shouldSilenceStartupError(message)) {
 				report(ctx as NotifyContext, message, "warning");
@@ -409,18 +387,15 @@ export default function (pi: ExtensionAPI) {
 				config = loadConfig(ctx.cwd);
 			} catch {
 				activeMode = undefined;
-				if (ctx.hasUI) ctx.ui.setStatus("modes", undefined);
 				return;
 			}
 		}
 
 		syncModeFromCurrentState(ctx as NotifyContext);
-		updateStatus(ctx as NotifyContext);
 	});
 
 	pi.on("before_agent_start", async (_event, ctx) => {
 		if (!config) return;
 		syncModeFromCurrentState(ctx as NotifyContext);
-		updateStatus(ctx as NotifyContext);
 	});
 }
