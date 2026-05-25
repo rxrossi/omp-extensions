@@ -57,6 +57,6 @@ Example:
 
 ## Notes
 
-- Switching is blocked while pi is busy; wait until the agent is idle.
+- Modes can be switched while pi is busy; changes apply to subsequent model work according to pi's runtime behavior.
 - The active mode is shown in the footer status line.
 - After editing `modes.json`, run `/reload`.

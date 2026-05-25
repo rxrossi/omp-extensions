@@ -179,11 +179,7 @@ export default function (pi: ExtensionAPI) {
 		return config;
 	}
 
-	async function applyMode(modeName: ModeName, ctx: NotifyContext, options?: { notify?: boolean; idleRequired?: boolean }) {
-		if (options?.idleRequired !== false && !ctx.isIdle()) {
-			throw new Error("Wait until pi is idle before switching modes.");
-		}
-
+	async function applyMode(modeName: ModeName, ctx: NotifyContext, options?: { notify?: boolean }) {
 		const resolvedConfig = loadConfig(ctx.cwd);
 		const profile = resolvedConfig.profiles[modeName];
 		const modelPath = `profiles.${modeName}.model in ${resolvedConfig.sourcePath}`;
