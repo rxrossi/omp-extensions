@@ -173,7 +173,7 @@ async function chooseThinkingLevel(ctx: ExtensionCommandContext, profileName: st
 }
 
 async function chooseDisabledExtensions(ctx: ExtensionCommandContext) {
-	const candidates = listCandidateExtensionIdentities(ctx.cwd);
+	const candidates = await listCandidateExtensionIdentities(ctx.cwd);
 	if (candidates.length === 0) return [] as string[];
 
 	const selected = new Set(candidates.filter((name) => RECOMMENDED_DISABLED.has(name)));

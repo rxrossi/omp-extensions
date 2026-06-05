@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
-import { SettingsManager } from "@mariozechner/pi-coding-agent";
+import { DefaultPackageManager, getAgentDir, SettingsManager } from "@mariozechner/pi-coding-agent";
 
 const SUBAGENT_CHILD_ENV_KEY = "PI_SUBAGENT_CHILD";
 function getStandardExtensionRoots(cwd: string) {
@@ -79,25 +79,32 @@ function getConfiguredExtensionSources(cwd: string) {
 	}
 }
 
-function collectCandidateExtensionSources(cwd: string) {
-	const sources = new Set<string>();
+async function collectCandidateExtensionSources(cwd: string) {
+	try {
+		const settingsManager = SettingsManager.create(cwd);
+		const packageManager = new DefaultPackageManager({ cwd, agentDir: getAgentDir(), settingsManager });
+		const resolved = await packageManager.resolve(async () => "skip");
+		return resolved.extensions.filter((extension) => extension.enabled).map((extension) => extension.path);
+	} catch {
+		const sources = new Set<string>();
 
-	for (const root of [...getStandardExtensionRoots(cwd), ...getConfiguredExtensionSources(cwd)]) {
-		if (!existsSync(root)) continue;
-		if (statSync(root).isFile()) {
-			sources.add(root);
-			continue;
+		for (const root of [...getStandardExtensionRoots(cwd), ...getConfiguredExtensionSources(cwd)]) {
+			if (!existsSync(root)) continue;
+			if (statSync(root).isFile()) {
+				sources.add(root);
+				continue;
+			}
+			for (const source of expandDirectorySource(root)) {
+				sources.add(source);
+			}
 		}
-		for (const source of expandDirectorySource(root)) {
-			sources.add(source);
-		}
+
+		return [...sources];
 	}
-
-	return [...sources];
 }
 
-export function listCandidateExtensionIdentities(cwd: string) {
-	return [...new Set(collectCandidateExtensionSources(cwd).map((sourcePath) => getIdentityFromPath(sourcePath)))].sort((a, b) =>
+export async function listCandidateExtensionIdentities(cwd: string) {
+	return [...new Set((await collectCandidateExtensionSources(cwd)).map((sourcePath) => getIdentityFromPath(sourcePath)))].sort((a, b) =>
 		a.localeCompare(b),
 	);
 }
@@ -113,9 +120,9 @@ export function buildSubagentChildEnvironment() {
 	};
 }
 
-export function buildChildExtensionArgs(cwd: string, disabledExtensions: string[]) {
+export async function buildChildExtensionArgs(cwd: string, disabledExtensions: string[]) {
 	const disabled = new Set(disabledExtensions.map((name) => name.trim()).filter(Boolean));
-	const allowedSources = collectCandidateExtensionSources(cwd).filter((sourcePath) => !disabled.has(getIdentityFromPath(sourcePath)));
+	const allowedSources = (await collectCandidateExtensionSources(cwd)).filter((sourcePath) => !disabled.has(getIdentityFromPath(sourcePath)));
 	const args = ["--no-extensions"];
 
 	for (const sourcePath of allowedSources) {

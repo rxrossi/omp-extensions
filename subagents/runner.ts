@@ -222,7 +222,7 @@ export async function runSubagent(
 
 	const result = await spawnSubagentProcess(
 		[
-			...buildChildExtensionArgs(ctx.cwd, disabledExtensions),
+			...(await buildChildExtensionArgs(ctx.cwd, disabledExtensions)),
 			"--mode",
 			"json",
 			"-p",
