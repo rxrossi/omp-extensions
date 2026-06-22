@@ -37,6 +37,7 @@ export type SubagentToolDetails = {
 	notes?: string;
 	structured: boolean;
 	rawOutput?: string;
+	logPath?: string;
 	exitCode?: number;
 	killed?: boolean;
 };
@@ -70,6 +71,7 @@ export type ParallelSubagentJobResult = {
 	filesChanged: string[];
 	notes?: string;
 	rawOutput?: string;
+	logPath?: string;
 	structured: boolean;
 };
 
@@ -84,6 +86,7 @@ export type ParallelProgressJobSnapshot = {
 	error?: string;
 	filesChanged: string[];
 	lastActions: string[];
+	logPath?: string;
 };
 
 export type ParallelProgressSnapshot = {

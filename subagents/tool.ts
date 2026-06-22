@@ -197,6 +197,7 @@ export async function executeSubagentToolCall(
 				notes: result.parsed.notes,
 				structured: result.parsed.structured,
 				rawOutput: result.parsed.rawOutput,
+				logPath: result.logPath,
 				exitCode: result.exitCode,
 				killed: result.killed,
 			},

@@ -82,6 +82,9 @@ export function attachSubagentToolRenderer<TParams extends TSchema>(
 		if (meta.length > 0) {
 			container.addChild(new Text(theme.fg("dim", meta.join(" • ")), 0, 0));
 		}
+		if (details?.logPath) {
+			container.addChild(new Text(theme.fg("dim", `log: ${details.logPath}`), 0, 0));
+		}
 
 		const contentText = asText(result.content as Array<{ type?: string; text?: string }> | undefined);
 		const actions = (details?.lastActions?.length ? details.lastActions : details?.actions ?? []).slice(-5);
@@ -196,6 +199,7 @@ export function attachParallelSubagentToolRenderer<TParams extends TSchema>(
 			container.addChild(new Text(theme.fg("dim", job.preview ?? job.task), 0, 0));
 			if (job.error) container.addChild(new Text(theme.fg("error", `  error: ${job.error}`), 0, 0));
 			else if (job.summary) container.addChild(new Text(theme.fg("dim", `  summary: ${job.summary}`), 0, 0));
+			if (job.logPath) container.addChild(new Text(theme.fg("dim", `  log: ${job.logPath}`), 0, 0));
 		}
 
 		container.addChild(new Spacer(1));

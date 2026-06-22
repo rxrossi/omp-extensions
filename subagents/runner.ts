@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { ExtensionContext } from "@mariozechner/pi-coding-agent";
 import type { ProfileConfig, ProfileName, ThinkingLevel } from "./config";
+import { createSubagentRunDir, discoverSubagentLogFile, registerRecentSubagentLog } from "./logs";
 import { buildChildExtensionArgs, buildSubagentChildEnvironment } from "./child-env";
 import {
 	appendLimitedTextFromEnd,
@@ -43,6 +44,7 @@ export type SubagentRunResult = {
 	stdout: string;
 	stderr: string;
 	output: string;
+	logPath?: string;
 	parsed: ParsedSubagentOutput;
 	progress: SubagentProgressSnapshot;
 };
@@ -101,7 +103,7 @@ function extractAssistantMessageText(message: unknown): string {
 	return extractSubagentText((message as { content?: unknown })?.content);
 }
 
-async function spawnSubagentProcess(args: string[], cwd: string, signal: AbortSignal | undefined, onEvent: (event: any) => void, env: NodeJS.ProcessEnv) {
+async function spawnSubagentProcessDirect(args: string[], cwd: string, signal: AbortSignal | undefined, onEvent: (event: any) => void, env: NodeJS.ProcessEnv) {
 	return await new Promise<{
 		stdout: string;
 		stderr: string;
@@ -161,14 +163,17 @@ async function spawnSubagentProcess(args: string[], cwd: string, signal: AbortSi
 				stdoutBuffer = stdoutBuffer.slice(newlineIndex + 1);
 				if (line) {
 					const event = parseJsonLine(line);
-					if (event) onEvent(event);
+					if (event) {
+						onEvent(event);
+					}
 				}
 				newlineIndex = stdoutBuffer.indexOf("\n");
 			}
 		});
 
 		proc.stderr?.on("data", (chunk: Buffer | string) => {
-			stderr = appendLimitedTextFromEnd(stderr, chunk.toString(), MAX_STDIO_CAPTURE_CHARS);
+			const text = chunk.toString();
+			stderr = appendLimitedTextFromEnd(stderr, text, MAX_STDIO_CAPTURE_CHARS);
 		});
 
 		proc.on("error", (error: Error) => {
@@ -179,8 +184,11 @@ async function spawnSubagentProcess(args: string[], cwd: string, signal: AbortSi
 		proc.on("close", (code: number | null) => {
 			if (signal) signal.removeEventListener("abort", stop);
 			if (stdoutBuffer.trim()) {
-				const event = parseJsonLine(stdoutBuffer.trim());
-				if (event) onEvent(event);
+				const line = stdoutBuffer.trim();
+				const event = parseJsonLine(line);
+				if (event) {
+					onEvent(event);
+				}
 			}
 			settle({
 				stdout: finalizeLimitedText(stdout, "stdout", MAX_STDIO_CAPTURE_CHARS),
@@ -192,6 +200,10 @@ async function spawnSubagentProcess(args: string[], cwd: string, signal: AbortSi
 	});
 }
 
+async function spawnSubagentProcess(args: string[], cwd: string, signal: AbortSignal | undefined, onEvent: (event: any) => void, env: NodeJS.ProcessEnv) {
+	return await spawnSubagentProcessDirect(args, cwd, signal, onEvent, env);
+}
+
 export async function runSubagent(
 	ctx: ExtensionContext,
 	profileName: ProfileName,
@@ -199,6 +211,7 @@ export async function runSubagent(
 	task: string,
 	disabledExtensions: string[],
 	onProgress?: (snapshot: SubagentProgressSnapshot) => void,
+	logLabel?: string,
 ): Promise<SubagentRunResult> {
 	const { provider, modelId } = parseModelSpec(profile.model);
 	const model = ctx.modelRegistry.find(provider, modelId);
@@ -213,6 +226,7 @@ export async function runSubagent(
 	}
 
 	const progress = createProgressState(profileName, ctx.cwd);
+	const runDir = await createSubagentRunDir();
 	const actionHistory: string[] = [];
 	let assistantOutput = createLimitedTextCapture();
 	let assistantPreview = createLimitedTextCapture();
@@ -220,24 +234,27 @@ export async function runSubagent(
 
 	const update = (mutator: (snapshot: SubagentProgressSnapshot) => void) => updateProgress(progress, onProgress, mutator);
 
-	const result = await spawnSubagentProcess(
-		[
-			...(await buildChildExtensionArgs(ctx.cwd, disabledExtensions)),
-			"--mode",
-			"json",
-			"-p",
-			"--no-session",
-			"--model",
-			profile.model,
-			"--thinking",
-			profile.thinking,
-			"--append-system-prompt",
-			buildSubagentSystemPrompt(profileName, ctx.cwd),
-			task,
-		],
-		ctx.cwd,
-		ctx.signal,
-		(event) => {
+	let result: Awaited<ReturnType<typeof spawnSubagentProcess>>;
+	try {
+		result = await spawnSubagentProcess(
+			[
+				...(await buildChildExtensionArgs(ctx.cwd, disabledExtensions)),
+				"--session-dir",
+				runDir,
+				"--mode",
+				"json",
+				"-p",
+				"--model",
+				profile.model,
+				"--thinking",
+				profile.thinking,
+				"--append-system-prompt",
+				buildSubagentSystemPrompt(profileName, ctx.cwd),
+				task,
+			],
+			ctx.cwd,
+			ctx.signal,
+			(event) => {
 			switch (event?.type) {
 				case "agent_start":
 					update((snapshot) => {
@@ -317,9 +334,12 @@ export async function runSubagent(
 					break;
 				}
 			}
-		},
-		buildSubagentChildEnvironment(),
-	);
+			},
+			buildSubagentChildEnvironment(),
+		);
+	} catch (error) {
+		throw error;
+	}
 
 	const aborted = result.killed || ctx.signal?.aborted || false;
 	const status: SubagentRunStatus = aborted ? "aborted" : result.code === 0 ? "completed" : "failed";
@@ -335,6 +355,19 @@ export async function runSubagent(
 		preview: parsed.summary ?? parsed.error ?? summarizeArgs(finalOutput),
 	};
 
+	const logPath = await discoverSubagentLogFile(runDir);
+	if (logPath) {
+		registerRecentSubagentLog({
+			path: logPath,
+			id: path.basename(logPath),
+			createdAt: new Date().toISOString(),
+			profile: profileName,
+			cwd: ctx.cwd,
+			task,
+			label: logLabel,
+		});
+	}
+
 	return {
 		profile: profileName,
 		model: profile.model,
@@ -347,6 +380,7 @@ export async function runSubagent(
 		stdout: result.stdout,
 		stderr: result.stderr,
 		output: parsed.content,
+		logPath,
 		parsed,
 		progress: finishedProgress,
 	};
@@ -525,7 +559,7 @@ export async function runParallelSubagents(
 						lastActions: [...snapshot.actions.slice(-5)],
 					};
 					emit();
-				});
+				}, job.label ?? `#${index + 1}`);
 
 				const jobResult: ParallelSubagentJobResult = {
 					index,
@@ -539,6 +573,7 @@ export async function runParallelSubagents(
 					filesChanged: result.parsed.filesChanged,
 					notes: result.parsed.notes,
 					rawOutput: result.parsed.rawOutput,
+					logPath: result.logPath,
 					structured: result.parsed.structured,
 				};
 				results[index] = jobResult;
@@ -551,6 +586,7 @@ export async function runParallelSubagents(
 					error: result.parsed.error,
 					filesChanged: [...result.parsed.filesChanged],
 					lastActions: [...result.parsed.lastActions],
+					logPath: result.logPath,
 				};
 
 				if (result.status !== "completed") {
