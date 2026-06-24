@@ -1,5 +1,6 @@
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { spawn } from "node:child_process";
+import { tmpdir } from "node:os";
 import { existsSync, statSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -627,6 +628,75 @@ async function exportAllOpen(args: string, ctx: ExtensionCommandContext, pi: Ext
 	report(ctx, opened ? `Opened export: ${result.indexPath}` : `Wrote export index: ${result.indexPath}`, "info");
 }
 
+function buildRetrospectExportArg(args: string) {
+	const requested = parseFirstPathArg(args);
+	if (!requested) return join(tmpdir(), `pi-retrospect-${stamp()}.jsonl`);
+	return requested.toLowerCase().endsWith(".jsonl") ? requested : `${requested}.jsonl`;
+}
+
+function buildRetrospectContext(ctx: ExtensionCommandContext) {
+	const options = typeof ctx.getSystemPromptOptions === "function" ? ctx.getSystemPromptOptions() : undefined;
+	return {
+		cwd: ctx.cwd,
+		generatedAt: new Date().toISOString(),
+		contextFiles: options?.contextFiles?.map((file) => ({ path: file.path, content: file.content })) ?? [],
+		skills: options?.skills?.map((skill) => ({
+			name: skill.name,
+			description: skill.description,
+			filePath: skill.filePath,
+			baseDir: skill.baseDir,
+			disableModelInvocation: skill.disableModelInvocation,
+			sourceInfo: skill.sourceInfo,
+		})) ?? [],
+	};
+}
+
+function buildRetrospectPrompt(exportFolder: string, contextPath: string) {
+	return `Run a session retrospective. Output only the final summary; do not modify files.
+
+A fresh /export-all JSONL export was already created here:
+${exportFolder}
+
+Additional loaded context/skill metadata was written here:
+${contextPath}
+
+Instructions:
+- /retrospect has already run /export-all for this analysis. Do not run /export-all a second time.
+- Do not use subagents.
+- Read ${join(exportFolder, "manifest.json")} and ${contextPath} first.
+- Read ${join(exportFolder, "main-session.jsonl")} and every subagent session file listed in manifest.json.
+- Also inspect loaded AGENTS/CLAUDE context files and loaded skill files from ${contextPath}; focus especially on project AGENTS.md and skill SKILL.md files.
+- If files are large, use read offsets or small bash/node scripts to extract relevant entries. Avoid dumping huge files.
+
+Produce only a concise summary with these sections:
+
+## Skill behavior issues
+- List any skill that showed incorrect, wasteful, or outdated behavior.
+- Include evidence: session file/subagent file + relevant turn/tool call/quote.
+- Include suggested fix.
+- If none found, say "None found."
+
+## AGENTS/skills guidance conflicts or redundancy
+- Compare loaded AGENTS/CLAUDE guidance against loaded skills.
+- Surface conflicting or redundant instructions, especially project AGENTS.md vs skills.
+- Include evidence: file paths + quoted conflicting/redundant text.
+- Include suggested resolution.
+- If none found, say "None found."
+
+Do not include implementation details, export details, or unrelated observations.`;
+}
+
+async function retrospect(args: string, ctx: ExtensionCommandContext, pi: ExtensionAPI): Promise<void> {
+	const exportArg = buildRetrospectExportArg(args);
+	const result = await performExportAll(exportArg, ctx);
+	if (!result) return;
+
+	const contextPath = join(result.folder, "retrospect-context.json");
+	await writeFile(contextPath, `${JSON.stringify(buildRetrospectContext(ctx), null, 2)}\n`, "utf8");
+	pi.sendUserMessage(buildRetrospectPrompt(result.folder, contextPath));
+	report(ctx, "Queued retrospective summary prompt", "info");
+}
+
 export default function (pi: ExtensionAPI) {
 	pi.registerCommand("export-all", {
 		description: "Export current session plus referenced subagent sessions into one folder",
@@ -638,5 +708,11 @@ export default function (pi: ExtensionAPI) {
 		description: "Export current session plus subagent sessions and open index.html",
 		argumentHint: "[folder|file.html]",
 		handler: (args, ctx) => exportAllOpen(args, ctx, pi),
+	});
+
+	pi.registerCommand("retrospect", {
+		description: "Export all session logs and summarize skill/guidance issues",
+		argumentHint: "[folder]",
+		handler: (args, ctx) => retrospect(args, ctx, pi),
 	});
 }
