@@ -249,7 +249,7 @@ async function buildCandidates(pi: ExtensionAPI, gitRoot: string, currentRoot: s
 		if (entry.prunable) reasons.push("prunable");
 		if (status.error) reasons.push("status error");
 
-		const selectable = reasons.length === 0;
+		const selectable = !isDefaultBranch && !isCurrent && !entry.locked && !entry.bare && !entry.prunable && !status.error;
 		candidates.push({
 			...entry,
 			id: entry.path,
@@ -261,7 +261,7 @@ async function buildCandidates(pi: ExtensionAPI, gitRoot: string, currentRoot: s
 			isCurrent,
 			reasons,
 			selectable,
-			selected: selectable,
+			selected: selectable && !status.dirty,
 		});
 	}
 
@@ -457,11 +457,6 @@ async function pruneSelected(
 			result.skipped.push({ candidate, reason: `status error: ${status.error}` });
 			continue;
 		}
-		if (status.dirty) {
-			result.skipped.push({ candidate, reason: "dirty" });
-			continue;
-		}
-
 		const remove = await pi.exec("git", ["worktree", "remove", "--force", candidate.path], {
 			cwd: gitRoot,
 			timeout: REMOVE_TIMEOUT_MS,
@@ -497,7 +492,7 @@ function detailedPruneSummary(result: PruneResult) {
 
 export default function pruneWorktreesExtension(pi: ExtensionAPI) {
 	pi.registerCommand(COMMAND_NAME, {
-		description: "Interactively prune clean non-default git worktrees",
+		description: "Interactively prune non-default git worktrees, including dirty ones",
 		handler: async (_args: string, ctx: ExtensionCommandContext) => {
 			if (ctx.mode !== "tui") {
 				ctx.ui.notify(`/${COMMAND_NAME} requires TUI mode`, "error");
