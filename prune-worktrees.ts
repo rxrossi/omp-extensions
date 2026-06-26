@@ -261,7 +261,7 @@ async function buildCandidates(pi: ExtensionAPI, gitRoot: string, currentRoot: s
 			isCurrent,
 			reasons,
 			selectable,
-			selected: selectable && !status.dirty,
+			selected: selectable && !status.dirty && entry.branch !== "main",
 		});
 	}
 
