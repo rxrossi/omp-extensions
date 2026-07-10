@@ -1,4 +1,4 @@
-import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionCommandContext } from "@oh-my-pi/pi-coding-agent";
 import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { existsSync, statSync } from "node:fs";
@@ -9,52 +9,114 @@ const SESSION_VERSION = 3;
 
 type ExportFormat = "html" | "jsonl";
 
-type MainCallInfo = {
+type JsonRecord = Record<string, unknown>;
+
+type TaskCallInfo = {
 	ordinal: number;
 	selectedEntryIndex: number;
 	toolCallId: string;
-	toolName: "subagent" | "subagents_parallel";
-	args: Record<string, any>;
+	args: JsonRecord;
 	assistantEntryId: string;
 	assistantEntryTimestamp?: string;
-	assistantMessageTimestamp?: number;
 };
 
-type SubagentExport = {
-	index: number;
-	file: string;
+type TaskAgentCandidate = {
 	sourceLogPath: string;
-	toolName: string;
 	toolCallId: string;
-	mainCallOrdinal: number;
-	mainAssistantEntryId: string;
-	mainAssistantEntryTimestamp?: string;
-	mainAssistantEntryIndex: number;
-	mainToolResultEntryId?: string;
-	mainToolResultEntryTimestamp?: string;
-	profile?: string;
-	label?: string;
+	taskCallOrdinal: number;
+	parentSessionFile: string;
+	parentAgentId?: string;
+	parentAssistantEntryId: string;
+	parentAssistantEntryTimestamp?: string;
+	parentAssistantEntryIndex: number;
+	parentToolResultEntryId?: string;
+	parentToolResultEntryTimestamp?: string;
+	agentId: string;
+	agent?: string;
+	agentSource?: string;
+	description?: string;
 	task?: string;
 	status?: string;
-	parallelJobIndex?: number;
+	outputPath?: string;
 };
 
-type SkippedSubagent = {
+type ExportedTaskAgent = TaskAgentCandidate & {
+	index: number;
+	file: string;
+};
+
+type SkippedTaskAgent = {
 	reason: string;
-	toolName?: string;
 	toolCallId?: string;
-	mainCallOrdinal?: number;
-	mainAssistantEntryId?: string;
-	mainToolResultEntryId?: string;
-	profile?: string;
-	label?: string;
+	taskCallOrdinal?: number;
+	parentSessionFile?: string;
+	parentAgentId?: string;
+	parentAssistantEntryId?: string;
+	parentToolResultEntryId?: string;
+	agentId?: string;
+	agent?: string;
+	description?: string;
 	task?: string;
 	logPath?: string;
-	parallelJobIndex?: number;
 };
 
-function isRecord(value: unknown): value is Record<string, any> {
+type ParsedSessionFile = {
+	prelude: JsonRecord[];
+	header: JsonRecord;
+	entries: JsonRecord[];
+};
+
+type ExportManifest = {
+	version: number;
+	exportedAt: string;
+	format: ExportFormat;
+	folder: string;
+	main: {
+		file: string;
+		sourceSessionFile: string;
+		sessionId?: string;
+		cwd: string;
+	};
+	subagents: ExportedTaskAgent[];
+	skipped: SkippedTaskAgent[];
+};
+
+type SessionManagerForBranchExport = {
+	getHeader?: () => unknown;
+	getSessionId?: () => unknown;
+	getCwd?: () => unknown;
+	getBranch: () => readonly unknown[];
+};
+
+function isRecord(value: unknown): value is JsonRecord {
 	return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function recordField(record: JsonRecord, key: string): JsonRecord | undefined {
+	const value = record[key];
+	return isRecord(value) ? value : undefined;
+}
+
+function stringField(record: JsonRecord, key: string): string | undefined {
+	const value = record[key];
+	return typeof value === "string" ? value : undefined;
+}
+
+function numberField(record: JsonRecord, key: string): number | undefined {
+	const value = record[key];
+	return typeof value === "number" ? value : undefined;
+}
+
+
+function recordArrayField(record: JsonRecord, key: string): JsonRecord[] {
+	const value = record[key];
+	if (!Array.isArray(value)) return [];
+
+	const records: JsonRecord[] = [];
+	for (const item of value) {
+		if (isRecord(item)) records.push(item);
+	}
+	return records;
 }
 
 function report(ctx: ExtensionCommandContext, message: string, level: "info" | "warning" | "error" = "info") {
@@ -96,18 +158,6 @@ function resolveExportTarget(args: string, cwd: string): { folder: string; forma
 	return { folder: absolute, format: "html" };
 }
 
-function getPiInvocation(args: string[]) {
-	const currentScript = process.argv[1];
-	const isBunVirtualScript = currentScript?.startsWith("/$bunfs/root/");
-	if (currentScript && !isBunVirtualScript && existsSync(currentScript)) {
-		return { command: process.execPath, args: [currentScript, ...args] };
-	}
-
-	const execName = basename(process.execPath).toLowerCase();
-	const isGenericRuntime = /^(node|bun)(\.exe)?$/.test(execName);
-	if (!isGenericRuntime) return { command: process.execPath, args };
-	return { command: "omp", args };
-}
 
 async function run(command: string, args: string[], cwd: string): Promise<void> {
 	await new Promise<void>((resolveRun, reject) => {
@@ -125,63 +175,96 @@ async function run(command: string, args: string[], cwd: string): Promise<void> 
 }
 
 async function exportHtml(inputPath: string, outputPath: string, cwd: string) {
-	const invocation = getPiInvocation(["--export", inputPath, outputPath]);
-	await run(invocation.command, invocation.args, cwd);
+	await run("omp", ["--export", inputPath, outputPath], cwd);
 }
 
-async function exportCurrentBranchJsonl(sessionManager: any, outputPath: string, cwd: string) {
+async function exportCurrentBranchJsonl(sessionManager: SessionManagerForBranchExport, outputPath: string, cwd: string) {
 	await mkdir(dirname(outputPath), { recursive: true });
+	const existingHeader = sessionManager.getHeader?.();
+	const sessionId = sessionManager.getSessionId?.();
+	const sessionCwd = sessionManager.getCwd?.();
 	const header = {
 		type: "session",
-		version: Number(sessionManager.getHeader?.()?.version) || SESSION_VERSION,
-		id: sessionManager.getSessionId?.(),
+		version: isRecord(existingHeader) ? numberField(existingHeader, "version") ?? SESSION_VERSION : SESSION_VERSION,
+		id: typeof sessionId === "string" ? sessionId : undefined,
 		timestamp: new Date().toISOString(),
-		cwd: sessionManager.getCwd?.() ?? cwd,
+		cwd: typeof sessionCwd === "string" ? sessionCwd : cwd,
 	};
 
-	const entries = typeof sessionManager.getBranch === "function" ? sessionManager.getBranch() : [];
 	const lines = [JSON.stringify(header)];
 	let prevId: string | null = null;
-	for (const entry of entries) {
+	for (const entry of sessionManager.getBranch()) {
+		if (!isRecord(entry)) continue;
 		lines.push(JSON.stringify({ ...entry, parentId: prevId }));
-		prevId = typeof entry?.id === "string" ? entry.id : prevId;
+		prevId = stringField(entry, "id") ?? prevId;
 	}
 	await writeFile(outputPath, `${lines.join("\n")}\n`, "utf8");
 }
 
-async function exportJsonlBranchFromFile(sourcePath: string, outputPath: string) {
+async function readSessionFile(sourcePath: string): Promise<ParsedSessionFile> {
 	const text = await readFile(sourcePath, "utf8");
 	const lines = text.split(/\r?\n/).filter((line) => line.trim().length > 0);
 	if (lines.length === 0) throw new Error("Empty session file");
 
-	const header = JSON.parse(lines[0]);
-	if (!isRecord(header) || header.type !== "session") throw new Error("Source is not an OMP session JSONL file");
-
-	const entries = lines.slice(1).map((line) => JSON.parse(line)).filter(isRecord);
-	const byId = new Map<string, Record<string, any>>();
-	for (const entry of entries) {
-		if (typeof entry.id === "string") byId.set(entry.id, entry);
+	const records: JsonRecord[] = [];
+	for (const [index, line] of lines.entries()) {
+		let value: unknown;
+		try {
+			value = JSON.parse(line);
+		} catch {
+			throw new Error(`Invalid session JSONL record at line ${index + 1}`);
+		}
+		if (!isRecord(value)) throw new Error(`Session JSONL record at line ${index + 1} is not an object`);
+		records.push(value);
 	}
 
-	const branch: Record<string, any>[] = [];
-	let current = entries.findLast((entry) => typeof entry.id === "string");
+	const headerIndex = records.findIndex((record) => stringField(record, "type") === "session");
+	if (headerIndex < 0) throw new Error("Source is not an OMP session JSONL file");
+
+	return {
+		prelude: records.slice(0, headerIndex),
+		header: records[headerIndex],
+		entries: records.slice(headerIndex + 1),
+	};
+}
+
+function selectSessionBranch(entries: readonly JsonRecord[]): JsonRecord[] {
+	const byId = new Map<string, JsonRecord>();
+	for (const entry of entries) {
+		const id = stringField(entry, "id");
+		if (id) byId.set(id, entry);
+	}
+
+	let current = entries.findLast((entry) => stringField(entry, "id") !== undefined);
+	const branch: JsonRecord[] = [];
+	const visited = new Set<string>();
 	while (current) {
+		const id = stringField(current, "id");
+		if (!id || visited.has(id)) break;
+		visited.add(id);
 		branch.push(current);
-		const parentId = typeof current.parentId === "string" ? current.parentId : undefined;
+		const parentId = stringField(current, "parentId");
 		current = parentId ? byId.get(parentId) : undefined;
 	}
 	branch.reverse();
+	return branch;
+}
 
+async function exportJsonlBranchFromFile(sourcePath: string, outputPath: string) {
+	const session = await readSessionFile(sourcePath);
 	const exportedHeader = {
-		...header,
-		version: Number(header.version) || SESSION_VERSION,
+		...session.header,
+		version: numberField(session.header, "version") ?? SESSION_VERSION,
 		timestamp: new Date().toISOString(),
 	};
-	const outputLines = [JSON.stringify(exportedHeader)];
+	const outputLines = [
+		...session.prelude.map((record) => JSON.stringify(record)),
+		JSON.stringify(exportedHeader),
+	];
 	let prevId: string | null = null;
-	for (const entry of branch) {
+	for (const entry of selectSessionBranch(session.entries)) {
 		outputLines.push(JSON.stringify({ ...entry, parentId: prevId }));
-		prevId = typeof entry.id === "string" ? entry.id : prevId;
+		prevId = stringField(entry, "id") ?? prevId;
 	}
 	await writeFile(outputPath, `${outputLines.join("\n")}\n`, "utf8");
 }
@@ -202,12 +285,9 @@ function safePart(value: unknown, fallback: string, max = 48) {
 	return safe || fallback;
 }
 
-function shortId(value: unknown) {
-	return safePart(typeof value === "string" ? value : undefined, "unknown", 18);
-}
 
 function uniqueStem(base: string, used: Set<string>) {
-	let stem = base.slice(0, 180).replace(/[-_.]+$/g, "") || "subagent-session";
+	let stem = base.slice(0, 180).replace(/[-_.]+$/g, "") || "task-session";
 	let candidate = stem;
 	let suffix = 2;
 	while (used.has(candidate)) {
@@ -218,115 +298,136 @@ function uniqueStem(base: string, used: Set<string>) {
 	return candidate;
 }
 
-function collectSubagentCalls(entries: any[]) {
-	const calls = new Map<string, MainCallInfo>();
+
+function collectTaskCalls(entries: readonly unknown[]) {
+	const calls = new Map<string, TaskCallInfo>();
 	let ordinal = 0;
 	entries.forEach((entry, index) => {
-		if (entry?.type !== "message" || entry.message?.role !== "assistant" || !Array.isArray(entry.message.content)) return;
-		for (const block of entry.message.content) {
-			if (!isRecord(block) || block.type !== "toolCall") continue;
-			if (block.name !== "subagent" && block.name !== "subagents_parallel") continue;
-			if (typeof block.id !== "string") continue;
+		if (!isRecord(entry) || stringField(entry, "type") !== "message") return;
+		const message = recordField(entry, "message");
+		if (!message || stringField(message, "role") !== "assistant") return;
+
+		for (const block of recordArrayField(message, "content")) {
+			if (stringField(block, "type") !== "toolCall" || stringField(block, "name") !== "task") continue;
+			const toolCallId = stringField(block, "id");
+			if (!toolCallId) continue;
+
 			ordinal++;
-			calls.set(block.id, {
+			calls.set(toolCallId, {
 				ordinal,
 				selectedEntryIndex: index + 1,
-				toolCallId: block.id,
-				toolName: block.name,
-				args: isRecord(block.arguments) ? block.arguments : {},
-				assistantEntryId: String(entry.id ?? ""),
-				assistantEntryTimestamp: typeof entry.timestamp === "string" ? entry.timestamp : undefined,
-				assistantMessageTimestamp: typeof entry.message.timestamp === "number" ? entry.message.timestamp : undefined,
+				toolCallId,
+				args: recordField(block, "arguments") ?? {},
+				assistantEntryId: stringField(entry, "id") ?? "",
+				assistantEntryTimestamp: stringField(entry, "timestamp"),
 			});
 		}
 	});
 	return calls;
 }
 
-function getArgJob(call: MainCallInfo | undefined, index: number) {
-	const jobs = Array.isArray(call?.args?.jobs) ? call?.args?.jobs : [];
-	return isRecord(jobs[index]) ? jobs[index] : undefined;
-}
 
-function collectSubagentExports(entries: any[]) {
-	const calls = collectSubagentCalls(entries);
-	const exports: Array<Omit<SubagentExport, "index" | "file">> = [];
-	const skipped: SkippedSubagent[] = [];
+function collectTaskExports(entries: readonly unknown[], parentSessionFile: string, parentAgentId?: string) {
+	const calls = collectTaskCalls(entries);
+	const candidates = new Map<string, TaskAgentCandidate>();
+	const skipped: SkippedTaskAgent[] = [];
 
 	for (const entry of entries) {
-		if (entry?.type !== "message" || entry.message?.role !== "toolResult") continue;
-		const message = entry.message;
-		if (message.toolName !== "subagent" && message.toolName !== "subagents_parallel") continue;
-		const toolCallId = typeof message.toolCallId === "string" ? message.toolCallId : undefined;
+		if (!isRecord(entry) || stringField(entry, "type") !== "message") continue;
+		const message = recordField(entry, "message");
+		if (!message || stringField(message, "role") !== "toolResult" || stringField(message, "toolName") !== "task") continue;
+
+		const toolCallId = stringField(message, "toolCallId");
 		const call = toolCallId ? calls.get(toolCallId) : undefined;
-		const details = isRecord(message.details) ? message.details : {};
 		const resultEntry = {
-			mainToolResultEntryId: typeof entry.id === "string" ? entry.id : undefined,
-			mainToolResultEntryTimestamp: typeof entry.timestamp === "string" ? entry.timestamp : undefined,
+			parentToolResultEntryId: stringField(entry, "id"),
+			parentToolResultEntryTimestamp: stringField(entry, "timestamp"),
 		};
-
 		if (!toolCallId || !call) {
-			skipped.push({ reason: "No matching subagent tool call found in exported main entries", toolName: message.toolName, toolCallId, ...resultEntry });
-			continue;
-		}
-
-		if (message.toolName === "subagent") {
-			const logPath = typeof details.logPath === "string" ? details.logPath : undefined;
-			const base = {
-				toolName: message.toolName,
-				toolCallId,
-				mainCallOrdinal: call.ordinal,
-				mainAssistantEntryId: call.assistantEntryId,
-				mainAssistantEntryTimestamp: call.assistantEntryTimestamp,
-				mainAssistantEntryIndex: call.selectedEntryIndex,
-				...resultEntry,
-				profile: typeof details.profile === "string" ? details.profile : typeof call.args.profile === "string" ? call.args.profile : undefined,
-				task: typeof details.task === "string" ? details.task : typeof call.args.task === "string" ? call.args.task : undefined,
-				status: typeof details.status === "string" ? details.status : undefined,
-			};
-			if (!logPath) skipped.push({ ...base, reason: "Subagent result has no logPath" });
-			else exports.push({ ...base, sourceLogPath: logPath });
-			continue;
-		}
-
-		const jobs = Array.isArray(details.jobs) ? details.jobs : [];
-		if (jobs.length === 0) {
 			skipped.push({
-				reason: "Parallel subagent result has no job log paths",
-				toolName: message.toolName,
+				reason: "No matching OMP task tool call found in exported entries",
 				toolCallId,
-				mainCallOrdinal: call.ordinal,
-				mainAssistantEntryId: call.assistantEntryId,
+				parentSessionFile,
+				parentAgentId,
 				...resultEntry,
 			});
 			continue;
 		}
 
-		jobs.forEach((job: unknown, fallbackIndex: number) => {
-			const jobRecord = isRecord(job) ? job : {};
-			const jobIndex = typeof jobRecord.index === "number" ? jobRecord.index : fallbackIndex;
-			const argJob = getArgJob(call, jobIndex);
-			const logPath = typeof jobRecord.logPath === "string" ? jobRecord.logPath : undefined;
-			const base = {
-				toolName: message.toolName,
+		const details = recordField(message, "details") ?? {};
+		const resultRecords = [
+			...recordArrayField(details, "progress"),
+			...recordArrayField(details, "results"),
+		];
+		if (resultRecords.length === 0) {
+			skipped.push({
+				reason: "OMP task result has no task agents",
 				toolCallId,
-				mainCallOrdinal: call.ordinal,
-				mainAssistantEntryId: call.assistantEntryId,
-				mainAssistantEntryTimestamp: call.assistantEntryTimestamp,
-				mainAssistantEntryIndex: call.selectedEntryIndex,
+				taskCallOrdinal: call.ordinal,
+				parentSessionFile,
+				parentAgentId,
+				parentAssistantEntryId: call.assistantEntryId,
 				...resultEntry,
-				parallelJobIndex: jobIndex,
-				profile: typeof jobRecord.profile === "string" ? jobRecord.profile : typeof argJob?.profile === "string" ? argJob.profile : undefined,
-				label: typeof jobRecord.label === "string" ? jobRecord.label : typeof argJob?.label === "string" ? argJob.label : undefined,
-				task: typeof jobRecord.task === "string" ? jobRecord.task : typeof argJob?.task === "string" ? argJob.task : undefined,
-				status: typeof jobRecord.status === "string" ? jobRecord.status : undefined,
+			});
+			continue;
+		}
+
+		const recordsByAgentId = new Map<string, JsonRecord>();
+		for (const record of resultRecords) {
+			const agentId = stringField(record, "id");
+			if (!agentId) {
+				skipped.push({
+					reason: "OMP task record has no agent ID",
+					toolCallId,
+					taskCallOrdinal: call.ordinal,
+					parentSessionFile,
+					parentAgentId,
+					parentAssistantEntryId: call.assistantEntryId,
+					...resultEntry,
+				});
+				continue;
+			}
+			recordsByAgentId.set(agentId, { ...recordsByAgentId.get(agentId), ...record });
+		}
+
+		for (const [agentId, record] of recordsByAgentId) {
+			const recordIndex = numberField(record, "index");
+			const taskIndex = recordIndex !== undefined && Number.isInteger(recordIndex) && recordIndex >= 0 ? recordIndex : 0;
+			const taskInputs = recordArrayField(call.args, "tasks");
+			const request = taskInputs[taskIndex] ?? call.args;
+			const outputPath = stringField(record, "outputPath");
+			const defaultLogPath = join(dirname(parentSessionFile), basename(parentSessionFile, ".jsonl"), `${agentId}.jsonl`);
+			const outputSiblingPath = outputPath ? join(dirname(outputPath), `${agentId}.jsonl`) : undefined;
+			const sourceLogPath = outputSiblingPath && existsSync(outputSiblingPath) ? outputSiblingPath : defaultLogPath;
+			let status = stringField(record, "status");
+			if (!status && record["aborted"] === true) status = "aborted";
+			if (!status && stringField(record, "error")) status = "failed";
+			const exitCode = numberField(record, "exitCode");
+			if (!status && exitCode !== undefined) status = exitCode === 0 ? "completed" : "failed";
+			const candidate: TaskAgentCandidate = {
+				sourceLogPath,
+				toolCallId,
+				taskCallOrdinal: call.ordinal,
+				parentSessionFile,
+				parentAgentId,
+				parentAssistantEntryId: call.assistantEntryId,
+				parentAssistantEntryTimestamp: call.assistantEntryTimestamp,
+				parentAssistantEntryIndex: call.selectedEntryIndex,
+				...resultEntry,
+				agentId,
+				agent: stringField(record, "agent") ?? stringField(call.args, "agent"),
+				agentSource: stringField(record, "agentSource"),
+				description: stringField(record, "description") ?? stringField(request, "description"),
+				task: stringField(record, "task") ?? stringField(request, "assignment"),
+				status,
+				outputPath,
 			};
-			if (!logPath) skipped.push({ ...base, reason: "Parallel subagent job has no logPath" });
-			else exports.push({ ...base, sourceLogPath: logPath });
-		});
+			const key = `${toolCallId}\u0000${agentId}`;
+			candidates.set(key, { ...candidates.get(key), ...candidate });
+		}
 	}
 
-	return { exports, skipped };
+	return { exports: [...candidates.values()], skipped };
 }
 
 function truncateText(value: string | undefined, max = 80) {
@@ -348,13 +449,18 @@ function escapeHtml(value: unknown) {
 		.replace(/'/g, "&#039;");
 }
 
-function buildIndexHtml(manifest: any) {
+function buildIndexHtml(manifest: ExportManifest) {
 	const items = [
 		{ title: "Main session", file: manifest.main.file, meta: "main" },
-		...manifest.subagents.map((item: any) => ({
-			title: `Subagent ${item.index}${item.label ? ` · ${item.label}` : ""}`,
+		...manifest.subagents.map((item) => ({
+			title: `Task agent ${item.index}${item.description ? ` · ${truncateText(item.description)}` : ""}`,
 			file: item.file,
-			meta: `${item.profile ?? "subagent"}${item.mainCallOrdinal ? ` · call #${item.mainCallOrdinal}` : ""}`,
+			meta: [
+				item.agent ?? "task",
+				item.agentId,
+				`call #${item.taskCallOrdinal}`,
+				item.parentAgentId ? `parent ${item.parentAgentId}` : undefined,
+			].filter(Boolean).join(" · "),
 		})),
 	];
 
@@ -476,7 +582,7 @@ function buildIndexHtml(manifest: any) {
 </html>`;
 }
 
-function buildReadme(manifest: any) {
+function buildReadme(manifest: ExportManifest) {
 	const lines = [
 		"# OMP export-all",
 		"",
@@ -487,27 +593,29 @@ function buildReadme(manifest: any) {
 	];
 
 	if (manifest.subagents.length === 0) {
-		lines.push("No subagent session logs found in the exported main entries.", "");
+		lines.push("No OMP task session logs found in the exported session entries.", "");
 	} else {
-		lines.push("## Subagent sessions", "", "| # | file | main call | called at | profile/label | task |", "|---:|---|---|---|---|---|");
+		lines.push("## OMP task sessions", "", "| # | file | agent ID | task call | called at | agent | task |", "|---:|---|---|---|---|---|---|");
 		for (const item of manifest.subagents) {
-			const profile = [item.profile, item.label ? `[${item.label}]` : undefined].filter(Boolean).join(" ");
+			const agent = [item.agent, item.agentSource ? `[${item.agentSource}]` : undefined].filter(Boolean).join(" ");
+			const call = `${item.toolCallId} (#${item.taskCallOrdinal})${item.parentAgentId ? `; parent ${item.parentAgentId}` : ""}`;
 			lines.push(
-				`| ${item.index} | ${escapeMd(item.file)} | ${escapeMd(item.toolCallId)} (#${item.mainCallOrdinal}) | ${escapeMd(item.mainAssistantEntryTimestamp ?? "")} | ${escapeMd(profile)} | ${escapeMd(truncateText(item.task))} |`,
+				`| ${item.index} | ${escapeMd(item.file)} | ${escapeMd(item.agentId)} | ${escapeMd(call)} | ${escapeMd(item.parentAssistantEntryTimestamp ?? "")} | ${escapeMd(agent)} | ${escapeMd(truncateText(item.task))} |`,
 			);
 		}
 		lines.push("");
 	}
 
 	if (manifest.skipped.length > 0) {
-		lines.push("## Skipped", "", "| main call | reason | task/log |", "|---|---|---|");
+		lines.push("## Skipped", "", "| task call | agent | reason | task/log |", "|---|---|---|---|");
 		for (const item of manifest.skipped) {
-			lines.push(`| ${escapeMd(item.toolCallId ?? "")} | ${escapeMd(item.reason)} | ${escapeMd(truncateText(item.task ?? item.logPath))} |`);
+			const call = item.taskCallOrdinal === undefined ? item.toolCallId ?? "" : `${item.toolCallId ?? ""} (#${item.taskCallOrdinal})`;
+			lines.push(`| ${escapeMd(call)} | ${escapeMd(item.agentId ?? item.agent ?? "")} | ${escapeMd(item.reason)} | ${escapeMd(truncateText(item.task ?? item.logPath))} |`);
 		}
 		lines.push("");
 	}
 
-	lines.push("See `manifest.json` for exact entry IDs, timestamps, tool call IDs, and source log paths.", "");
+	lines.push("See `manifest.json` for exact entry IDs, task call IDs, and source log paths.", "");
 	return lines.join("\n");
 }
 
@@ -535,33 +643,40 @@ async function performExportAll(args: string, ctx: ExtensionCommandContext): Pro
 	}
 
 	await mkdir(folder, { recursive: true });
-	report(ctx, `Exporting session and subagents to ${folder}`, "info");
+	report(ctx, `Exporting session and OMP task agents to ${folder}`, "info");
 
 	const extension = format === "html" ? ".html" : ".jsonl";
 	const mainOutput = join(folder, `main-session${extension}`);
 	if (format === "html") await exportHtml(sessionFile, mainOutput, ctx.cwd);
 	else await exportCurrentBranchJsonl(ctx.sessionManager, mainOutput, ctx.cwd);
 
-	const entries = format === "jsonl" ? ctx.sessionManager.getBranch() : ctx.sessionManager.getEntries();
-	const { exports: subagentCandidates, skipped } = collectSubagentExports(entries);
+	const entries: readonly unknown[] = format === "jsonl" ? ctx.sessionManager.getBranch() : ctx.sessionManager.getEntries();
+	const initial = collectTaskExports(entries, sessionFile);
+	const pendingCandidates = [...initial.exports];
+	const skipped = [...initial.skipped];
+	const exportedSourceLogs = new Set<string>();
 	const usedStems = new Set<string>();
-	const subagents: SubagentExport[] = [];
+	const subagents: ExportedTaskAgent[] = [];
 
-	for (const candidate of subagentCandidates) {
+	for (let candidateIndex = 0; candidateIndex < pendingCandidates.length; candidateIndex++) {
+		const candidate = pendingCandidates[candidateIndex];
+		if (!candidate) continue;
+
+		const sourceLogKey = resolve(candidate.sourceLogPath);
+		if (exportedSourceLogs.has(sourceLogKey)) continue;
+		exportedSourceLogs.add(sourceLogKey);
 		if (!existsSync(candidate.sourceLogPath)) {
-			skipped.push({ ...candidate, reason: "Subagent log file does not exist", logPath: candidate.sourceLogPath });
+			skipped.push({ ...candidate, reason: "OMP task session log file does not exist", logPath: candidate.sourceLogPath });
 			continue;
 		}
 
-		const pieces = [
-			"subagent-session",
+		const pieces: string[] = [
+			"task-session",
 			String(subagents.length + 1).padStart(3, "0"),
-			candidate.toolName === "subagents_parallel" ? "parallel" : undefined,
-			candidate.parallelJobIndex !== undefined ? `job-${candidate.parallelJobIndex + 1}` : undefined,
-			candidate.profile ? safePart(candidate.profile, "profile", 24) : undefined,
-			candidate.label ? safePart(candidate.label, "label", 32) : undefined,
-			`call-${shortId(candidate.toolCallId)}`,
-		].filter(Boolean) as string[];
+			candidate.agent ? safePart(candidate.agent, "agent", 24) : "agent",
+			safePart(candidate.agentId, "task", 48),
+			`call-${safePart(candidate.toolCallId, "call", 18)}`,
+		];
 		const stem = uniqueStem(pieces.join("-"), usedStems);
 		const outputPath = join(folder, `${stem}${extension}`);
 		try {
@@ -570,22 +685,39 @@ async function performExportAll(args: string, ctx: ExtensionCommandContext): Pro
 		} catch (error) {
 			skipped.push({
 				...candidate,
-				reason: `Failed to export subagent: ${error instanceof Error ? error.message : String(error)}`,
+				reason: `Failed to export OMP task session: ${error instanceof Error ? error.message : String(error)}`,
+				logPath: candidate.sourceLogPath,
+			});
+			continue;
+		}
+
+		try {
+			const childSession = await readSessionFile(candidate.sourceLogPath);
+			const childEntries = format === "jsonl" ? selectSessionBranch(childSession.entries) : childSession.entries;
+			const nested = collectTaskExports(childEntries, candidate.sourceLogPath, candidate.agentId);
+			pendingCandidates.push(...nested.exports);
+			skipped.push(...nested.skipped);
+		} catch (error) {
+			skipped.push({
+				...candidate,
+				reason: `Failed to inspect nested OMP task sessions: ${error instanceof Error ? error.message : String(error)}`,
 				logPath: candidate.sourceLogPath,
 			});
 		}
 	}
 
-	const manifest = {
-		version: 1,
+	const sessionId = ctx.sessionManager.getSessionId?.();
+	const sessionCwd = ctx.sessionManager.getCwd?.();
+	const manifest: ExportManifest = {
+		version: 2,
 		exportedAt: new Date().toISOString(),
 		format,
 		folder,
 		main: {
 			file: relative(folder, mainOutput) || basename(mainOutput),
 			sourceSessionFile: sessionFile,
-			sessionId: ctx.sessionManager.getSessionId?.(),
-			cwd: ctx.sessionManager.getCwd?.() ?? ctx.cwd,
+			sessionId: typeof sessionId === "string" ? sessionId : undefined,
+			cwd: typeof sessionCwd === "string" ? sessionCwd : ctx.cwd,
 		},
 		subagents,
 		skipped,
@@ -596,7 +728,7 @@ async function performExportAll(args: string, ctx: ExtensionCommandContext): Pro
 	const indexPath = format === "html" ? join(folder, "index.html") : undefined;
 	if (indexPath) await writeFile(indexPath, buildIndexHtml(manifest), "utf8");
 
-	report(ctx, `Exported main session + ${subagents.length} subagent session(s) to ${folder}`, subagents.length === 0 && skipped.length > 0 ? "warning" : "info");
+	report(ctx, `Exported main session + ${subagents.length} OMP task session(s) to ${folder}`, subagents.length === 0 && skipped.length > 0 ? "warning" : "info");
 	return { folder, format, indexPath, subagentCount: subagents.length, skippedCount: skipped.length };
 }
 
@@ -699,13 +831,13 @@ async function retrospect(args: string, ctx: ExtensionCommandContext, pi: Extens
 
 export default function (pi: ExtensionAPI) {
 	pi.registerCommand("export-all", {
-		description: "Export current session plus referenced subagent sessions into one folder",
+		description: "Export current session plus referenced OMP task sessions into one folder",
 		argumentHint: "[folder|file.html|file.jsonl]",
 		handler: exportAll,
 	});
 
 	pi.registerCommand("export-all-open", {
-		description: "Export current session plus subagent sessions and open index.html",
+		description: "Export current session plus OMP task sessions and open index.html",
 		argumentHint: "[folder|file.html]",
 		handler: (args, ctx) => exportAllOpen(args, ctx, pi),
 	});
