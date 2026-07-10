@@ -86,7 +86,7 @@ function stripExportExtension(filePath: string) {
 function resolveExportTarget(args: string, cwd: string): { folder: string; format: ExportFormat } {
 	const requested = parseFirstPathArg(args);
 	if (!requested) {
-		return { folder: resolve(cwd, `pi-export-all-${stamp()}`), format: "html" };
+		return { folder: resolve(cwd, `omp-export-all-${stamp()}`), format: "html" };
 	}
 
 	const absolute = isAbsolute(requested) ? requested : resolve(cwd, requested);
@@ -106,7 +106,7 @@ function getPiInvocation(args: string[]) {
 	const execName = basename(process.execPath).toLowerCase();
 	const isGenericRuntime = /^(node|bun)(\.exe)?$/.test(execName);
 	if (!isGenericRuntime) return { command: process.execPath, args };
-	return { command: "pi", args };
+	return { command: "omp", args };
 }
 
 async function run(command: string, args: string[], cwd: string): Promise<void> {
@@ -155,7 +155,7 @@ async function exportJsonlBranchFromFile(sourcePath: string, outputPath: string)
 	if (lines.length === 0) throw new Error("Empty session file");
 
 	const header = JSON.parse(lines[0]);
-	if (!isRecord(header) || header.type !== "session") throw new Error("Source is not a pi session JSONL file");
+	if (!isRecord(header) || header.type !== "session") throw new Error("Source is not an OMP session JSONL file");
 
 	const entries = lines.slice(1).map((line) => JSON.parse(line)).filter(isRecord);
 	const byId = new Map<string, Record<string, any>>();
@@ -369,7 +369,7 @@ function buildIndexHtml(manifest: any) {
 <head>
 	<meta charset="utf-8" />
 	<meta name="viewport" content="width=device-width, initial-scale=1" />
-	<title>Pi export-all</title>
+	<title>OMP export-all</title>
 	<style>
 		:root { --sidebar-width: 20%; color-scheme: dark; }
 		* { box-sizing: border-box; }
@@ -402,7 +402,7 @@ function buildIndexHtml(manifest: any) {
 <body>
 	<div class="layout">
 		<aside class="sidebar" id="sidebar">
-			<div class="header"><h1>Pi export-all</h1><button id="toggle" class="collapse-toggle" title="Collapse sidebar" aria-label="Collapse sidebar">‹</button></div>
+			<div class="header"><h1>OMP export-all</h1><button id="toggle" class="collapse-toggle" title="Collapse sidebar" aria-label="Collapse sidebar">‹</button></div>
 			<nav class="nav" id="nav">${navItems}
 			</nav>
 			<div class="resizer" id="resizer" title="Drag to resize"></div>
@@ -478,7 +478,7 @@ function buildIndexHtml(manifest: any) {
 
 function buildReadme(manifest: any) {
 	const lines = [
-		"# Pi export-all",
+		"# OMP export-all",
 		"",
 		`Exported: ${manifest.exportedAt}`,
 		`Format: ${manifest.format}`,
@@ -630,7 +630,7 @@ async function exportAllOpen(args: string, ctx: ExtensionCommandContext, pi: Ext
 
 function buildRetrospectExportArg(args: string) {
 	const requested = parseFirstPathArg(args);
-	if (!requested) return join(tmpdir(), `pi-retrospect-${stamp()}.jsonl`);
+	if (!requested) return join(tmpdir(), `omp-retrospect-${stamp()}.jsonl`);
 	return requested.toLowerCase().endsWith(".jsonl") ? requested : `${requested}.jsonl`;
 }
 

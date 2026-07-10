@@ -423,7 +423,7 @@ export default function (pi: ExtensionAPI) {
 	pi.registerTool({
 		name: "get_tmux_status",
 		label: "Get Tmux Status",
-		description: "Return the current tmux session, window, and pane for this Pi process",
+		description: "Return the current tmux session, window, and pane for this OMP process",
 		parameters: Type.Object({}),
 		async execute() {
 			await refreshTmuxStatus(true);

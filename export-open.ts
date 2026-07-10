@@ -16,7 +16,7 @@ function run(command: string, args: string[], cwd: string): Promise<void> {
 
 function defaultExportPath(): string {
 	const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-	return join(tmpdir(), `pi-export-${stamp}.html`);
+	return join(tmpdir(), `omp-export-${stamp()}.html`);
 }
 
 async function exportAndOpen(args: string, ctx: ExtensionCommandContext): Promise<void> {

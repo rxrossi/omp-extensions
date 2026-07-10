@@ -53,7 +53,7 @@ function openInExternalEditor(initialText: string): { ok: true; text: string } |
 		return { ok: false, error: "No external editor configured. Set $VISUAL or $EDITOR." };
 	}
 
-	const tmpFile = join(tmpdir(), `pi-last-reply-${Date.now()}.md`);
+	const tmpFile = join(tmpdir(), `omp-last-reply-${Date.now()}.md`);
 
 	try {
 		writeFileSync(tmpFile, initialText, "utf-8");
@@ -137,7 +137,7 @@ async function loadLastReply(ctx: LastReplyContext, options?: { openInEditor?: b
 
 export default function (pi: ExtensionAPI) {
 	pi.registerCommand("last-reply", {
-		description: "Load the last assistant reply into the editor so you can open it in vim with Ctrl+G",
+		description: "Load the last assistant reply into the OMP editor so you can open it in vim with Ctrl+G",
 		handler: async (_args, ctx) => {
 			await loadLastReply(ctx);
 		},

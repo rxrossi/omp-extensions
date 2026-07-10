@@ -4,7 +4,6 @@ import {
 	type ExtensionAPI,
 	type ExtensionCommandContext,
 	type ExtensionContext,
-	type KeybindingsManager,
 } from "@mariozechner/pi-coding-agent";
 import {
 	formatModesConfig,
@@ -103,16 +102,15 @@ function shouldSilenceStartupError(message: string) {
 
 class BorderSyncEditor extends CustomEditor {
 	constructor(
-		tui: TUI,
+		private readonly renderTui: TUI,
 		theme: EditorTheme,
-		keybindings: KeybindingsManager,
 		private readonly getThinkingLevel: () => ThinkingLevel,
 		private readonly getTheme: () => {
 			getThinkingBorderColor(level: ThinkingLevel): (str: string) => string;
 			getBashModeBorderColor(): (str: string) => string;
 		},
 	) {
-		super(tui, theme, keybindings);
+		super(theme);
 		this.syncBorderColor();
 	}
 
@@ -136,7 +134,7 @@ class BorderSyncEditor extends CustomEditor {
 		this.borderColor = this.getText().trimStart().startsWith("!")
 			? theme.getBashModeBorderColor()
 			: theme.getThinkingBorderColor(this.getThinkingLevel());
-		this.tui.requestRender();
+		this.renderTui.requestRender();
 	}
 }
 
@@ -187,7 +185,7 @@ export default function (pi: ExtensionAPI) {
 		const model = ctx.modelRegistry.find(provider, id);
 
 		if (!model) {
-			throw new Error(`Mode ${JSON.stringify(modeName)} references unavailable model ${profile.model}. Update ${resolvedConfig.sourcePath} or make that model available in pi.`);
+			throw new Error(`Mode ${JSON.stringify(modeName)} references unavailable model ${profile.model}. Update ${resolvedConfig.sourcePath} or make that model available in OMP.`);
 		}
 
 		if (model.reasoning === false && profile.thinking !== "off") {
@@ -357,8 +355,8 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("session_start", async (_event, ctx) => {
 		if (ctx.hasUI) {
-			ctx.ui.setEditorComponent((tui, theme, keybindings) => {
-				borderSyncEditor = new BorderSyncEditor(tui, theme, keybindings, () => pi.getThinkingLevel(), () => ctx.ui.theme);
+			ctx.ui.setEditorComponent((tui, theme) => {
+				borderSyncEditor = new BorderSyncEditor(tui, theme, () => pi.getThinkingLevel(), () => ctx.ui.theme);
 				return borderSyncEditor;
 			});
 		}

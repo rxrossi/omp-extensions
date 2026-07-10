@@ -1,18 +1,18 @@
 # Focus Status
 
-A tiny Pi extension that tracks whether the Pi editor is currently focused.
+A tiny OMP extension that tracks whether the OMP editor is currently focused.
 
 ## What
 
 It watches:
 - terminal focus
-- Pi editor focus
+- OMP editor focus
 
-When both are focused, the extension reports Pi as active.
+When both are focused, the extension reports OMP as active.
 
 ## Why
 
-So you, models, and other extensions can tell whether Pi is the thing the user is actively interacting with.
+So you, models, and other extensions can tell whether OMP is the thing the user is actively interacting with.
 
 ## Slash commands
 
@@ -24,10 +24,10 @@ So you, models, and other extensions can tell whether Pi is the thing the user i
 
 ### `get_focus_status`
 
-Returns whether the Pi editor is currently focused.
+Returns whether the OMP editor is currently focused.
 
 It exposes:
 - `content[0].text`: `"true"` or `"false"`
 - `details.active`: combined focus state
 - `details.terminalFocused`: terminal focus state
-- `details.editorFocused`: Pi editor focus state
+- `details.editorFocused`: OMP editor focus state

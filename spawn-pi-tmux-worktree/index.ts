@@ -27,11 +27,11 @@ type SetupConfig = {
 	repos?: Record<string, { setupCommands?: string[] }>;
 };
 
-const TOOL_NAME = "spawn_pi_tmux_worktree";
-const SPAWN_COMMAND_NAME = "pi-tmux-worktree:spawn";
-const SETUP_REPO_COMMAND_NAME = "pi-tmux-worktree:setup-repo";
-const FORGET_SETUP_COMMAND_NAME = "pi-tmux-worktree:forget-setup";
-const CONFIG_PATH = join(homedir(), ".pi", "agent", "spawn-pi-tmux-worktree.json");
+const TOOL_NAME = "spawn_omp_tmux_worktree";
+const SPAWN_COMMAND_NAME = "omp-tmux-worktree:spawn";
+const SETUP_REPO_COMMAND_NAME = "omp-tmux-worktree:setup-repo";
+const FORGET_SETUP_COMMAND_NAME = "omp-tmux-worktree:forget-setup";
+const CONFIG_PATH = join(homedir(), ".omp", "agent", "spawn-omp-tmux-worktree.json");
 const AI_SETUP_CHOICE = "Figure out using AI";
 const MANUAL_SETUP_CHOICE = "Type manually";
 const KEEP_SETUP_CHOICE = "Keep existing";
@@ -45,7 +45,7 @@ const SpawnPiTmuxWorktreeParamsSchema = Type.Object({
 		pattern: "^[A-Za-z0-9._-]+$",
 	}),
 	prompt: Type.String({
-		description: "Initial prompt for the Pi instance that will start in the new tmux window.",
+		description: "Initial prompt for the OMP instance that will start in the new tmux window.",
 		minLength: 1,
 	}),
 });
@@ -78,7 +78,7 @@ async function pathExists(path: string) {
 
 async function ensureInsideTmux(pi: ExtensionAPI) {
 	if (!process.env.TMUX) {
-		throw new Error("spawn_pi_tmux_worktree must be called from inside tmux");
+		throw new Error("spawn_omp_tmux_worktree must be called from inside tmux");
 	}
 
 	const result = await pi.exec("tmux", ["display-message", "-p", "#{session_name}"], { timeout: 2000 });
@@ -203,10 +203,10 @@ function buildSetupDiscoveryPrompt(key: string, gitRoot: string) {
 	return [
 		`Figure out the setup commands for new git worktrees in this repo: ${gitRoot}`,
 		"",
-		"Goal: configure the global spawn-pi-tmux-worktree extension so future runs know how to set up this repo before launching Pi.",
+		"Goal: configure the global spawn-omp-tmux-worktree extension so future runs know how to set up this repo before launching OMP.",
 		"",
 		"Instructions:",
-		"1. Inspect repo files/scripts/docs to determine commands needed in a freshly-created worktree before starting Pi.",
+		"1. Inspect repo files/scripts/docs to determine commands needed in a freshly-created worktree before starting OMP.",
 		"2. Do not guess. If no setup is needed, use an empty array.",
 		"3. Update this JSON file, preserving existing entries:",
 		`   ${CONFIG_PATH}`,
@@ -274,13 +274,13 @@ ${buildSetupBlock(setupCommands)}
 
 trap - ERR
 echo
-echo "Starting Pi..."
+echo "Starting OMP..."
 set +e
-pi --approve "@$PROMPT_FILE"
+omp --auto-approve "@$PROMPT_FILE"
 status=$?
 set -e
 echo
-echo "Pi exited with status $status"
+echo "OMP exited with status $status"
 exec "\${SHELL:-/bin/bash}"
 `;
 }
@@ -369,14 +369,14 @@ function parseCommandArgs(args: string) {
 export default function (pi: ExtensionAPI) {
 	pi.registerTool({
 		name: TOOL_NAME,
-		label: "Spawn Pi Tmux Worktree",
+		label: "Spawn OMP Tmux Worktree",
 		description:
-			"Create a fresh git worktree from the repository default branch, open a detached tmux window, run setup, then start an interactive Pi instance with the given prompt. Does not switch tmux focus.",
+			"Create a fresh git worktree from the repository default branch, open a detached tmux window, run setup, then start an interactive OMP instance with the given prompt. Does not switch tmux focus.",
 		promptSnippet:
-			"Create a fresh default-branch-based git worktree and detached tmux window, then start interactive Pi there after setup succeeds.",
+			"Create a fresh default-branch-based git worktree and detached tmux window, then start interactive OMP there after setup succeeds.",
 		promptGuidelines: [
-			"Use spawn_pi_tmux_worktree when the user wants a separate Pi to start work in a new default-branch-based git worktree inside tmux.",
-			"spawn_pi_tmux_worktree creates a fresh worktree only; do not use it to reuse existing worktrees.",
+			"Use spawn_omp_tmux_worktree when the user wants a separate OMP to start work in a new default-branch-based git worktree inside tmux.",
+			"spawn_omp_tmux_worktree creates a fresh worktree only; do not use it to reuse existing worktrees.",
 		],
 		parameters: SpawnPiTmuxWorktreeParamsSchema,
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
@@ -385,7 +385,7 @@ export default function (pi: ExtensionAPI) {
 				content: [
 					{
 						type: "text",
-						text: `Created worktree ${details.worktreeDir} from ${details.baseRef} (${details.baseRefSource}) and started detached tmux window '${details.tmuxWindowName}'. Pi will launch after configured setup succeeds. Setup: ${details.setupCommands.length} command(s) from ${details.setupSource}.`,
+						text: `Created worktree ${details.worktreeDir} from ${details.baseRef} (${details.baseRefSource}) and started detached tmux window '${details.tmuxWindowName}'. OMP will launch after configured setup succeeds. Setup: ${details.setupCommands.length} command(s) from ${details.setupSource}.`,
 					},
 				],
 				details,
@@ -394,7 +394,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.registerCommand(SPAWN_COMMAND_NAME, {
-		description: "Create default-branch-based worktree in detached tmux window and start Pi with a prompt",
+		description: "Create default-branch-based worktree in detached tmux window and start OMP with a prompt",
 		handler: async (args, ctx) => {
 			const parsed = parseCommandArgs(args);
 			if (!parsed) {
@@ -404,7 +404,7 @@ export default function (pi: ExtensionAPI) {
 
 			let prompt = parsed.prompt;
 			if (!prompt) {
-				const edited = await ctx.ui.editor(`Prompt for new Pi worktree '${parsed.name}'`, "");
+				const edited = await ctx.ui.editor(`Prompt for new OMP worktree '${parsed.name}'`, "");
 				prompt = edited?.trim() ?? "";
 			}
 			if (!prompt) {

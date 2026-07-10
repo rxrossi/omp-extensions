@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { DynamicBorder, type ExtensionAPI, type ExtensionCommandContext } from "@mariozechner/pi-coding-agent";
+import type { ExtensionAPI, ExtensionCommandContext } from "@mariozechner/pi-coding-agent";
 import { Container, fuzzyFilter, Input, Key, matchesKey, Text } from "@mariozechner/pi-tui";
 import { getModesConfigTargetPaths, type ThinkingLevel } from "./config";
 
@@ -27,6 +27,16 @@ function toModelSpec(model: AvailableModel) {
 function toModelLabel(model: AvailableModel) {
 	const spec = toModelSpec(model);
 	return model.name && model.name !== model.id ? `${spec} — ${model.name}` : spec;
+}
+
+function createBorder(theme: { fg: (color: string, text: string) => string; boxRound?: { horizontal?: string } }) {
+	return {
+		render(width: number) {
+			const horizontal = theme.boxRound?.horizontal ?? "─";
+			return [theme.fg("accent", horizontal.repeat(Math.max(1, width)))];
+		},
+		invalidate() {},
+	};
 }
 
 async function chooseConfigTarget(ctx: ExtensionCommandContext) {
@@ -93,13 +103,13 @@ async function chooseModel(ctx: ExtensionCommandContext, modeName: string, model
 		}
 
 		searchInput.setValue("");
-		container.addChild(new DynamicBorder((s: string) => theme.fg("accent", s)));
+		container.addChild(createBorder(theme));
 		container.addChild(new Text(theme.fg("accent", theme.bold(`Choose model for ${modeName}:`)), 1, 0));
 		container.addChild(new Text(theme.fg("dim", "Type in the search box • ↑↓ navigate • enter select • esc cancel"), 1, 0));
 		container.addChild(searchInput);
 		container.addChild(filterText);
 		container.addChild(listContainer);
-		container.addChild(new DynamicBorder((s: string) => theme.fg("accent", s)));
+		container.addChild(createBorder(theme));
 		filterItems("");
 
 		return {
@@ -179,7 +189,7 @@ export function registerModesInitCommand(pi: ExtensionAPI) {
 					.sort((a, b) => toModelSpec(a).localeCompare(toModelSpec(b)));
 
 				if (available.length === 0) {
-					ctx.ui.notify("No usable models are currently available in this pi setup.", "error");
+					ctx.ui.notify("No usable models are currently available in this OMP setup.", "error");
 					return;
 				}
 

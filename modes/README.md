@@ -12,8 +12,8 @@ This is intentionally separate from the subagents config.
 
 Resolution order:
 
-1. nearest `.pi/modes.json` walking upward from `cwd`
-2. `~/.pi/agent/modes.json`
+1. nearest `.omp/modes.json` walking upward from `cwd`
+2. `~/.omp/agent/modes.json`
 
 Project config fully overrides global config.
 
@@ -57,6 +57,6 @@ Example:
 
 ## Notes
 
-- Modes can be switched while pi is busy; changes apply to subsequent model work according to pi's runtime behavior.
+- Modes can be switched while OMP is busy; changes apply to subsequent model work according to OMP's runtime behavior.
 - The active mode is shown in the footer status line.
 - After editing `modes.json`, run `/reload`.

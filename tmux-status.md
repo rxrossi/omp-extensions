@@ -1,19 +1,19 @@
 # tmux-status
 
-A tiny Pi extension that detects the current tmux session, window, and pane for the running Pi process.
+A tiny OMP extension that detects the current tmux session, window, and pane for the running OMP process.
 
 ## What
 
 It detects tmux context using:
 - `TMUX` / `TMUX_PANE` when available
-- a TTY-based fallback that matches Pi's current terminal TTY against `tmux list-panes`
+- a TTY-based fallback that matches OMP's current terminal TTY against `tmux list-panes`
 - a pane-PID fallback that matches Pi's process ancestry against `tmux list-panes`
 
 It emits tmux updates for other extensions and tools to consume.
 
 ## Why
 
-So you, models, and other extensions can reliably tell which tmux session, window, and pane Pi is running inside.
+So you, models, and other extensions can reliably tell which tmux session, window, and pane OMP is running inside.
 
 ## Slash commands
 
@@ -26,7 +26,7 @@ So you, models, and other extensions can reliably tell which tmux session, windo
 
 ### `get_tmux_status`
 
-Returns the current tmux context for this Pi process.
+Returns the current tmux context for this OMP process.
 
 It exposes:
 - `content[0].text`: a human-readable tmux summary

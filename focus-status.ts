@@ -52,7 +52,7 @@ export default function (pi: ExtensionAPI) {
 		ctx.ui.setStatus(
 			"focus-status",
 			getActive()
-				? ctx.ui.theme.fg("success", "● pi editor focused")
+				? ctx.ui.theme.fg("success", "● OMP editor focused")
 				: ctx.ui.theme.fg("dim", "○ focus elsewhere"),
 		);
 	}
@@ -113,9 +113,9 @@ export default function (pi: ExtensionAPI) {
 		currentCtx = ctx as UIContext;
 		await warnIfTmuxFocusEventsDisabled(currentCtx);
 
-		ctx.ui.setEditorComponent((tui, theme, keybindings) => {
+		ctx.ui.setEditorComponent((tui, theme) => {
 			currentTui = tui;
-			editor = new CustomEditor(tui, theme, keybindings);
+			editor = new CustomEditor(theme);
 			editorFocused = editor.focused;
 			emitFocusStatus();
 			startTracking(tui);
@@ -123,7 +123,7 @@ export default function (pi: ExtensionAPI) {
 			return editor;
 		});
 
-		// Track whether the main Pi editor is the focused TUI component.
+		// Track whether the main OMP editor is the focused TUI component.
 		pollId = setInterval(() => {
 			const next = editor?.focused ?? false;
 			if (next !== editorFocused) {
@@ -162,7 +162,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.registerCommand("focus-status", {
-		description: "Show whether the Pi editor is currently focused",
+		description: "Show whether the OMP editor is currently focused",
 		handler: async (_args, ctx) => {
 			currentCtx = ctx as UIContext;
 			ctx.ui.notify(String(getActive()), "info");
@@ -172,7 +172,7 @@ export default function (pi: ExtensionAPI) {
 	pi.registerTool({
 		name: "get_focus_status",
 		label: "Get Focus Status",
-		description: "Return whether the Pi editor is currently focused",
+		description: "Return whether the OMP editor is currently focused",
 		parameters: Type.Object({}),
 		async execute() {
 			const active = getActive();

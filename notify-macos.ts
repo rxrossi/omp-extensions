@@ -30,7 +30,7 @@ export default function (pi: ExtensionAPI) {
 	pi.registerCommand("notify-test", {
 		description: "Show a test macOS notification (--sound optional)",
 		handler: async (args, ctx) => {
-			await sendNotification(pi, "Pi", "Test notification", hasSoundFlag(args));
+			await sendNotification(pi, "OMP", "Test notification", hasSoundFlag(args));
 			ctx.ui.notify("Sent macOS test notification", "info");
 		},
 	});

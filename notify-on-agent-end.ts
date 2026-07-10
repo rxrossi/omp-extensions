@@ -42,13 +42,13 @@ function updateTmuxContext(status: unknown) {
 function getNotificationDetails() {
 	if (!tmuxContext.inTmux || !tmuxContext.windowName || !tmuxContext.paneIndex || !tmuxContext.sessionName) {
 		return {
-			title: "Pi",
+			title: "OMP",
 			body: "Model finished its work",
 		};
 	}
 
 	return {
-		title: `Pi · ${tmuxContext.windowName} · pane ${tmuxContext.paneIndex}`,
+		title: `OMP · ${tmuxContext.windowName} · pane ${tmuxContext.paneIndex}`,
 		body: tmuxContext.sessionName,
 	};
 }

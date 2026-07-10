@@ -1,15 +1,15 @@
 # notify-on-agent-end
 
-A tiny Pi extension that automatically notifies you when Pi finishes a prompt.
+A tiny OMP extension that automatically notifies you when OMP finishes a prompt.
 
 ## What
 
-It listens for Pi's `agent_end` event.
+It listens for OMP's `agent_end` event.
 It also listens for focus updates from `focus-status.ts` and tmux updates from `tmux-status.ts`.
 Whenever the agent finishes its work, it:
-- does nothing if the Pi editor is focused
-- plays the system `Glass` sound if Pi is unfocused
-- sends a native macOS notification via `osascript` if Pi is unfocused
+- does nothing if the OMP editor is focused
+- plays the system `Glass` sound if OMP is unfocused
+- sends a native macOS notification via `osascript` if OMP is unfocused
 - if running inside tmux, uses the tmux window + pane in the title and the tmux session name in the body
 
 ## Why
@@ -21,11 +21,11 @@ So you notice immediately when Pi is done, even if you're looking at another win
 - Runs automatically on every `agent_end`
 - Uses focus state from `focus-status.ts`
 - Uses tmux metadata from `tmux-status.ts`
-- If Pi is focused, no notification is sent
-- If Pi is unfocused, a notification is sent
-- If tmux metadata is available, uses notification title: `Pi · <window name> · pane <pane index>`
+- If OMP is focused, no notification is sent
+- If OMP is unfocused, a notification is sent
+- If tmux metadata is available, uses notification title: `OMP · <window name> · pane <pane index>`
 - If tmux metadata is available, uses notification body: `<session name>`
-- Falls back to title `Pi` and body `Model finished its work` when tmux metadata is unavailable
+- Falls back to title `OMP` and body `Model finished its work` when tmux metadata is unavailable
 - When a notification is sent, it always plays a sound
 
 ## Notes

@@ -1,6 +1,6 @@
 # notify-macos
 
-A tiny Pi extension that sends native macOS notifications on demand.
+A tiny OMP extension that sends native macOS notifications on demand.
 
 ## What
 
@@ -9,7 +9,7 @@ It can also optionally play the system `Glass` sound.
 
 ## Why
 
-So you can trigger native desktop notifications from Pi without installing extra tools.
+So you can trigger native desktop notifications from OMP without installing extra tools.
 This extension is for manual notifications only.
 
 ## Slash commands
@@ -32,5 +32,5 @@ Parameters:
 
 ## Notes
 
-If you want automatic notifications when Pi finishes, use `notify-on-agent-end.ts`.
+If you want automatic notifications when OMP finishes, use `notify-on-agent-end.ts`.
 That extension is separate so manual notifications and automatic completion notifications can be configured independently.

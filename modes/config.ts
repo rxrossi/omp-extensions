@@ -31,7 +31,7 @@ function findProjectConfigPath(cwd: string) {
 	let dir = path.resolve(cwd);
 
 	while (true) {
-		const candidate = path.join(dir, ".pi", "modes.json");
+		const candidate = path.join(dir, ".omp", "modes.json");
 		if (fileExists(candidate)) return candidate;
 
 		const parent = path.dirname(dir);
@@ -123,8 +123,8 @@ function validateConfigShape(filePath: string, raw: unknown): ModesConfig {
 
 export function getModesConfigTargetPaths(cwd: string) {
 	return {
-		project: path.join(cwd, ".pi", "modes.json"),
-		global: path.join(homedir(), ".pi", "agent", "modes.json"),
+		project: path.join(cwd, ".omp", "modes.json"),
+		global: path.join(homedir(), ".omp", "agent", "modes.json"),
 	};
 }
 
@@ -134,7 +134,7 @@ export function loadModesConfig(cwd: string): ModesConfig {
 
 	const sourcePath = projectConfigPath ?? (fileExists(globalConfigPath) ? globalConfigPath : undefined);
 	if (!sourcePath) {
-		throw new Error(`No modes config found. Create .pi/modes.json or ${globalConfigPath}.`);
+		throw new Error(`No modes config found. Create .omp/modes.json or ${globalConfigPath}.`);
 	}
 
 	return validateConfigShape(sourcePath, readJson(sourcePath));
