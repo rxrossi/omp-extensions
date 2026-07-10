@@ -78,7 +78,7 @@ export default function (pi: ExtensionAPI) {
 		updateTmuxContext(status);
 	});
 
-	pi.on("agent_end", async () => {
+	pi.on("session_stop", async () => {
 		await markTmuxWindowDirty(pi);
 		if (isFocused) return;
 		const { title, body } = getNotificationDetails();

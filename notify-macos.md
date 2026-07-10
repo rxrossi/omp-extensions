@@ -32,5 +32,5 @@ Parameters:
 
 ## Notes
 
-If you want automatic notifications when OMP finishes, use `notify-on-agent-end.ts`.
+If you want automatic notifications when OMP's main session settles, use `notify-on-session-stop.ts`.
 That extension is separate so manual notifications and automatic completion notifications can be configured independently.
